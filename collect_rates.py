@@ -85,6 +85,9 @@ def parse_woori(content):
     if start>end:raise ValueError('금리 적용기간 역전')
     result={}
     for table in soup.find_all('table'):
+        # Ignore unrelated layout/announcement tables, including nested wrappers.
+        headers={compact(c.get_text(' ',strip=True)) for c in table.find_all(['th','td']) if c.find_parent('table') is table}
+        if not {'DB','DC','IRP','상품명','만기'}.issubset(headers):continue
         rows=grid(table)
         for i,r in enumerate(rows):
             c=[compact(x) for x in r]
@@ -97,12 +100,24 @@ def parse_woori(content):
                 n=term_months(rr[term]); rate=annual(rr[dc]); product=clean(rr[name]); category=rr[cat] if cat is not None and cat<len(rr) else ''
                 if n is None or rate is None or not product or product in ('상품명','다운로드'):continue
                 typ=woori_type(category,product)
-                k=uid('woori',product,category,n,start,end)
+                # A disclosure can contain identical names/terms with distinct rates.
+                # Preserve distinct published options instead of aborting the entire source.
+                k=uid('woori',product,category,n,start,end,rate)
                 row={'id':k,'provider':'우리은행','issuer':product,'type':typ,'term':n,'rate':rate,'grade':'미확인','protect':'미확인','page':None,'source_url':WOORI,'valid_from':start,'valid_to':end,'month':start[:7],'source_id':'woori'}
-                if k in result and result[k]['rate']!=rate:raise ValueError('같은 상품·기간의 금리 충돌')
+                row['disclosed_term']=clean(rr[term])
+                row['disclosed_product']=product
+                row['disclosed_category']=category
                 result[k]=row
             break
     if not result:raise ValueError('DC 헤더/상품 행을 찾지 못함')
+    groups={}
+    for row in result.values():
+        key=(row['disclosed_product'],row['term'],row['valid_from'],row['valid_to'])
+        groups.setdefault(key,[]).append(row)
+    for group in groups.values():
+        if len(group)>1:
+            for i,row in enumerate(group,1):
+                row['issuer']=f"{row['disclosed_product']} (공시 옵션 {i}, 조건 확인)"
     return list(result.values())
 
 def check_mirae(content):
@@ -152,7 +167,13 @@ def collect():
             s.update(rows=rows,status='ok',message=f'{len(rows)}개 금리 옵션 수집',last_success=stamp)
         except Exception as ex:
             # Never print exception contents containing a secret-bearing API URL.
-            s.update(status='error',message=f'조회/해석 실패 ({type(ex).__name__}) · 마지막 정상 자료 유지')
+            detail=''
+            if sid=='woori' and isinstance(ex,ValueError):
+                # Only expose parser-authored diagnostics; never log a request URL or secret.
+                safe={'Invalid table span':'표 병합 속성 오류','Overlapping table span':'표 병합 위치 중복','Response size limit':'응답 크기 제한','금리 적용기간 확인 실패':'금리 적용기간 확인 실패','금리 적용기간 역전':'금리 적용기간 역전','DC 헤더/상품 행을 찾지 못함':'DC 헤더/상품 행을 찾지 못함'}
+                detail=safe.get(str(ex),'공시 표 구조 또는 날짜 형식 확인 필요')
+            s.update(status='error',message=f'조회/해석 실패 ({type(ex).__name__})'+(f' · {detail}' if detail else '')+' · 마지막 정상 자료 유지')
+            if detail:print(f'{sid}: {detail}')
         finally:print(f'{sid}: {s.get("status")} / {len(s.get("rows",[]))} rows')
     state['updated_at']=stamp
     OUTPUT.parent.mkdir(parents=True,exist_ok=True)
