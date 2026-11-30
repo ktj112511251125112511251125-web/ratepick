@@ -8,6 +8,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 from fss import fetch_group
+from pension import fetch_html_rates, parse_dc_html, parse_mirae_xlsx, PensionError, KIS, SAMSUNG
 from cooperative import fetch_mg, get_cu_rows, SourceError, MG_REPO, CU_URLS
 
 ROOT=Path(__file__).resolve().parent
@@ -20,6 +21,7 @@ SOURCES={
  'fss-bank-deposit':('은행 예금',FSS), 'fss-bank-saving':('은행 적금',FSS),
  'fss-savings-deposit':('저축은행 예금',FSS), 'fss-savings-saving':('저축은행 적금',FSS),
  'woori':('우리은행 DC',WOORI), 'mirae':('미래에셋증권 DC',MIRAE),
+ 'kis':('한국투자증권 DC',KIS), 'samsung':('삼성증권 DC',SAMSUNG),
  'mg':('MG새마을금고','https://www.kfcc.co.kr/map/main.do'),
  'cu-deposit':('신협 예금',CU_URLS['deposit']),
  'cu-saving':('신협 적금',CU_URLS['saving']),
@@ -30,10 +32,10 @@ def clean(s):return re.sub(r'\s+',' ',str(s or '')).strip()
 def compact(s):return re.sub(r'\s+','',clean(s))
 def uid(*v):return hashlib.sha256('|'.join(map(str,v)).encode()).hexdigest()[:24]
 def download(url):
-    req=Request(url,headers={'User-Agent':'RATEPICK public-disclosure reader/2.0','Accept':'text/html,application/xhtml+xml,*/*'})
+    req=Request(url,headers={'User-Agent':'RATEPICK public-disclosure reader/2.0','Accept':'*/*'})
     with urlopen(req,timeout=30) as r:
-        data=r.read(12_000_001)
-        if len(data)>12_000_000:raise ValueError('Response size limit')
+        data=r.read(24_000_001)
+        if len(data)>24_000_000:raise ValueError('Response size limit')
         return data
 
 def grid(table):
@@ -78,49 +80,7 @@ def woori_type(category,name):
     return '기타 원리금보장형'
 
 def parse_woori(content):
-    soup=BeautifulSoup(content,'html.parser')
-    text=compact(soup.get_text(' ',strip=True))
-    p=re.search(r'금리적용기간[:：]?(\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2})[~～〜–−-](\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2})',text)
-    if not p:raise ValueError('금리 적용기간 확인 실패')
-    def iso(s):return date(*map(int,re.split(r'[.\-/]',s))).isoformat()
-    start,end=map(iso,p.groups())
-    if start>end:raise ValueError('금리 적용기간 역전')
-    result={}
-    for table in soup.find_all('table'):
-        # Ignore unrelated layout/announcement tables, including nested wrappers.
-        headers={compact(c.get_text(' ',strip=True)) for c in table.find_all(['th','td']) if c.find_parent('table') is table}
-        if not {'DB','DC','IRP','상품명','만기'}.issubset(headers):continue
-        rows=grid(table)
-        for i,r in enumerate(rows):
-            c=[compact(x) for x in r]
-            if not all(x in c for x in ('DC','DB','IRP','상품명','만기')):continue
-            dc,db,irp,name,term=[c.index(x) for x in ('DC','DB','IRP','상품명','만기')]
-            if not db<dc<irp:continue
-            cat=c.index('상품종류') if '상품종류' in c else None
-            for rr in rows[i+1:]:
-                if len(rr)<=max(dc,name,term):continue
-                n=term_months(rr[term]); rate=annual(rr[dc]); product=clean(rr[name]); category=rr[cat] if cat is not None and cat<len(rr) else ''
-                if n is None or rate is None or not product or product in ('상품명','다운로드'):continue
-                typ=woori_type(category,product)
-                # A disclosure can contain identical names/terms with distinct rates.
-                # Preserve distinct published options instead of aborting the entire source.
-                k=uid('woori',product,category,n,start,end,rate)
-                row={'id':k,'provider':'우리은행','issuer':product,'type':typ,'term':n,'rate':rate,'grade':'미확인','protect':'미확인','page':None,'source_url':WOORI,'valid_from':start,'valid_to':end,'month':start[:7],'source_id':'woori'}
-                row['disclosed_term']=clean(rr[term])
-                row['disclosed_product']=product
-                row['disclosed_category']=category
-                result[k]=row
-            break
-    if not result:raise ValueError('DC 헤더/상품 행을 찾지 못함')
-    groups={}
-    for row in result.values():
-        key=(row['disclosed_product'],row['term'],row['valid_from'],row['valid_to'])
-        groups.setdefault(key,[]).append(row)
-    for group in groups.values():
-        if len(group)>1:
-            for i,row in enumerate(group,1):
-                row['issuer']=f"{row['disclosed_product']} (공시 옵션 {i}, 조건 확인)"
-    return list(result.values())
+    return parse_dc_html(content,'woori',WOORI)
 
 def check_mirae(content):
     """Detect the latest official DC/IRP proposal. Extraction awaits a real workbook test."""
@@ -134,7 +94,7 @@ def check_mirae(content):
         href=None
         for a in tr.find_all('a'):
             t=compact(a.get_text(' ',strip=True)).upper()
-            if 'DCIRP' not in t or '.XLSX' not in t:continue
+            if 'DCIRP' not in t.replace('/','').replace('·','') or '.XLSX' not in t:continue
             u=urljoin(MIRAE,a.get('href',''))
             if urlparse(u).hostname in ('securities.miraeasset.com','trading.securities.miraeasset.com') and 'attachmentId=' in u:href=u;break
         candidates.append((f'{y:04d}-{mo:02d}',href))
@@ -159,8 +119,8 @@ def collect():
                 _,sector,kind=sid.split('-');rows=fetch_group(kind,sector,key)
                 rows=[dict(r,source_id=sid,source_url=FSS) for r in rows if r.get('base') is not None or r.get('max') is not None]
                 if not rows:raise ValueError('공시 상품 없음')
-            elif sid=='woori':
-                rows=parse_woori(download(WOORI))
+            elif sid in ('woori','kis','samsung'):
+                rows=fetch_html_rates(sid,download)
                 # Preserve previous published periods so an upcoming rate is not mistaken for today's rate.
                 periods={(r['valid_from'],r['valid_to']) for r in rows}
                 cutoff=(datetime.now(KST).date()-timedelta(days=100)).isoformat()
@@ -171,7 +131,16 @@ def collect():
             elif sid in ('cu-deposit','cu-saving'):
                 rows,message=get_cu_rows(sid.split('-')[1],12)
             elif sid=='mirae':
-                month,href=check_mirae(download(MIRAE));s.update(status='snapshot',latest_notice=month,latest_file=href,message=f'최신 게시월 {month} 확인 · 엑셀 금리 자동추출 미연동; 기존 스냅샷만 표시');continue
+                month,href=check_mirae(download(MIRAE));s.update(latest_notice=month,latest_file=href)
+                if not href:raise PensionError('DC/IRP 엑셀 첨부파일 링크 확인 실패')
+                rows=parse_mirae_xlsx(download(href),month,href)
+                previous_same=[r for r in s.get('rows',[]) if str(r.get('valid_from',''))[:7]==month]
+                if previous_same and len(rows)<len(previous_same):
+                    raise PensionError('같은 공시월의 수집 건수가 감소하여 기존 자료 유지 · 원문 검증 필요')
+                periods={(r['valid_from'],r['valid_to']) for r in rows}
+                cutoff=(datetime.now(KST).date()-timedelta(days=100)).isoformat()
+                rows += [r for r in s.get('rows',[]) if r.get('valid_to','')>=cutoff and (r.get('valid_from'),r.get('valid_to')) not in periods]
+                message=f'{len(rows)}개 금리 옵션 · 최신 공시월 {month} · 명시된 고정 만기만 수집'
             else:
                 s.update(status='pending',message='자동 수집 미연동 · 공식 공시 링크 이용');continue
             s.update(rows=rows,status='ok',message=message or f'{len(rows)}개 금리 옵션 수집',last_success=stamp)
@@ -182,7 +151,9 @@ def collect():
                 detail=str(ex)
             elif sid in ('mg','cu-deposit','cu-saving'):
                 detail='공개자료 접속/형식 확인 필요'
-            if sid=='woori' and isinstance(ex,ValueError):
+            if sid in ('woori','kis','samsung','mirae') and isinstance(ex,PensionError):
+                detail=str(ex)[:250]
+            elif sid=='woori' and isinstance(ex,ValueError):
                 # Only expose parser-authored diagnostics; never log a request URL or secret.
                 safe={'Invalid table span':'표 병합 속성 오류','Overlapping table span':'표 병합 위치 중복','Response size limit':'응답 크기 제한','금리 적용기간 확인 실패':'금리 적용기간 확인 실패','금리 적용기간 역전':'금리 적용기간 역전','DC 헤더/상품 행을 찾지 못함':'DC 헤더/상품 행을 찾지 못함'}
                 detail=safe.get(str(ex),'공시 표 구조 또는 날짜 형식 확인 필요')
