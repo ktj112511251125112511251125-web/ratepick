@@ -8,6 +8,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 from fss import fetch_group
+from cooperative import fetch_mg, get_cu_rows, SourceError, MG_REPO, CU_URLS
 
 ROOT=Path(__file__).resolve().parent
 OUTPUT=ROOT/'site/data/rates.json'
@@ -20,7 +21,8 @@ SOURCES={
  'fss-savings-deposit':('저축은행 예금',FSS), 'fss-savings-saving':('저축은행 적금',FSS),
  'woori':('우리은행 DC',WOORI), 'mirae':('미래에셋증권 DC',MIRAE),
  'mg':('MG새마을금고','https://www.kfcc.co.kr/map/main.do'),
- 'cu':('신협','https://www.cu.co.kr/cu/ad/inrstCmpr/findInrst15CmprList.do?mi=201001'),
+ 'cu-deposit':('신협 예금',CU_URLS['deposit']),
+ 'cu-saving':('신협 적금',CU_URLS['saving']),
  'other':('농·축협 / 수협 / 산림조합 / 우체국','https://www.nonghyup.com/')}
 
 def now():return datetime.now(KST).isoformat(timespec='seconds')
@@ -145,10 +147,13 @@ def read_state():
     return {'sources':{},'updated_at':None}
 
 def collect():
-    state=read_state(); sources=state['sources']; key=os.environ.get('FSS_API_KEY','').strip(); stamp=now()
+    state=read_state(); sources=state['sources'];
+    if 'cu' in sources and not sources['cu'].get('rows'): sources.pop('cu')
+    key=os.environ.get('FSS_API_KEY','').strip(); stamp=now()
     for sid,(name,url) in SOURCES.items():
         s=sources.setdefault(sid,{'rows':[],'last_success':None});s.update(name=name,url=url,attempt_at=stamp)
         try:
+            message=None
             if sid.startswith('fss-'):
                 if not key:s.update(status='needs_key',message='FSS_API_KEY 등록 필요');continue
                 _,sector,kind=sid.split('-');rows=fetch_group(kind,sector,key)
@@ -160,14 +165,23 @@ def collect():
                 periods={(r['valid_from'],r['valid_to']) for r in rows}
                 cutoff=(datetime.now(KST).date()-timedelta(days=100)).isoformat()
                 rows += [r for r in s.get('rows',[]) if r.get('valid_to','')>=cutoff and (r.get('valid_from'),r.get('valid_to')) not in periods]
+            elif sid=='mg':
+                rows,message=fetch_mg()
+                s['data_url']=MG_REPO
+            elif sid in ('cu-deposit','cu-saving'):
+                rows,message=get_cu_rows(sid.split('-')[1],12)
             elif sid=='mirae':
                 month,href=check_mirae(download(MIRAE));s.update(status='snapshot',latest_notice=month,latest_file=href,message=f'최신 게시월 {month} 확인 · 엑셀 금리 자동추출 미연동; 기존 스냅샷만 표시');continue
             else:
                 s.update(status='pending',message='자동 수집 미연동 · 공식 공시 링크 이용');continue
-            s.update(rows=rows,status='ok',message=f'{len(rows)}개 금리 옵션 수집',last_success=stamp)
+            s.update(rows=rows,status='ok',message=message or f'{len(rows)}개 금리 옵션 수집',last_success=stamp)
         except Exception as ex:
             # Never print exception contents containing a secret-bearing API URL.
             detail=''
+            if sid in ('mg','cu-deposit','cu-saving') and isinstance(ex,SourceError):
+                detail=str(ex)
+            elif sid in ('mg','cu-deposit','cu-saving'):
+                detail='공개자료 접속/형식 확인 필요'
             if sid=='woori' and isinstance(ex,ValueError):
                 # Only expose parser-authored diagnostics; never log a request URL or secret.
                 safe={'Invalid table span':'표 병합 속성 오류','Overlapping table span':'표 병합 위치 중복','Response size limit':'응답 크기 제한','금리 적용기간 확인 실패':'금리 적용기간 확인 실패','금리 적용기간 역전':'금리 적용기간 역전','DC 헤더/상품 행을 찾지 못함':'DC 헤더/상품 행을 찾지 못함'}
