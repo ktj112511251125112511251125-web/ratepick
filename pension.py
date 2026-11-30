@@ -274,6 +274,24 @@ def category_from(v):
     if '예금' in s and any(x in s for x in ('은행','우체국','증권금융','정기예금')):return '은행·기타 예금'
     return ''
 
+def mirae_periods(line):
+    """Accept explicit application-period labels in the DC/IRP workbook only."""
+    if not re.search(r'(?:금리\s*)?적용\s*(?:기간|일자|일)',text(line)):return set()
+    result=periods(line)
+    # A common disclosure format abbreviates the second year/month.
+    for m in re.finditer(DATE+r'\s*[~～〜–−-]\s*(?:(\d{1,2})\s*[./월-]\s*)?(\d{1,2})\s*[.일]?(?![\d./-])',text(line)):
+        try:
+            y,mo,d=map(int,m.groups()[:3]); a=date(y,mo,d); b=date(y,int(m.group(4) or mo),int(m.group(5)))
+            if a<=b and (b-a).days<=100:result.add((a.isoformat(),b.isoformat()))
+        except ValueError:pass
+    return result
+
+
+def mirae_header(v):
+    # Strip footnotes appended to a header, not product or rate cells.
+    return re.sub(r'(?:[¹²³⁴⁵⁶⁷⁸⁹⁰]+[)]?|\d+\)|[※*]+)$','',compact(v).upper())
+
+
 def parse_mirae_xlsx(content,month,url):
     from openpyxl import load_workbook
     if not content.startswith(b'PK'):raise PensionError('미래에셋 엑셀 파일 형식 확인 실패')
@@ -288,17 +306,18 @@ def parse_mirae_xlsx(content,month,url):
             strings=[' '.join(text(c.value) for c in row if c.value is not None) for row in cells]
             pp=set()
             for line in strings:
-                if '금리적용기간' in compact(line) or '금리적용일' in compact(line):pp|=periods(line)
+                pp|=mirae_periods(line)
             p_all|=pp;sheets.append((ws.title,cells,strings,pp))
         common=next(iter(p_all)) if len(p_all)==1 else None
-        rows=[]
+        rows=[]; period_sheets=0; header_tables=0; product_rows=0
         for title,cells,strings,pp in sheets:
             p=next(iter(pp)) if len(pp)==1 else common if not pp else None
             if not p or p[0][:7]!=month:continue
             if '원리금비보장' in compact(title):continue
+            period_sheets+=1
             cat=category_from(title); active=None
             for i,row in enumerate(cells):
-                h=[compact(c.value).upper() for c in row]
+                h=[mirae_header(c.value) for c in row]
                 line=strings[i];is_heading=len([c for c in row if c.value is not None])<=4 and (not any(excel_rate(c) for c in row))
                 if is_heading:
                     new_cat=category_from(line)
@@ -311,8 +330,8 @@ def parse_mirae_xlsx(content,month,url):
                 term_cols={j:term_months(x) for j,x in enumerate(h) if term_months(x)}
                 # Common monthly proposal matrix: issuer plus explicitly labelled maturity columns.
                 # A header may split issuer and maturities over two rows.
-                if term_cols and name is None and i>0:
-                    prev=[compact(c.value).upper() for c in cells[i-1]]
+                if term_cols and name is None and i>0 and (active is None or active[-2] is None):
+                    prev=[mirae_header(c.value) for c in cells[i-1]]
                     name=header_index(prev,{'제공기관','상품제공기관','금융기관','금융기관명','상품명'})
                     typ=typ if typ is not None else header_index(prev,{'상품종류','상품유형','상품구분'})
                     grade=grade if grade is not None else header_index(prev,{'제공기관신용등급','신용등급'})
@@ -321,18 +340,21 @@ def parse_mirae_xlsx(content,month,url):
                 term=header_index(h,TERMS)
                 ri=next((j for j,x in enumerate(h) if (x in ('금리(%)','금리','약정금리','연금리(%)','적용금리') or x.startswith('금리(%)(세전,연)'))),None)
                 if name is not None and (term_cols or (term is not None and ri is not None)):
-                    active=(name,typ,grade,protect,term_cols,term,ri);continue
+                    active=(name,typ,grade,protect,term_cols,term,ri);header_tables+=1;continue
                 if not active:continue
                 name,typ,grade,protect,term_cols,term,ri=active
                 nm=text(row[name].value);ct=category_from(text(row[typ].value)) if typ is not None else cat
                 if not ct and typ is not None and text(row[typ].value)=='예금':ct=category_from(nm+' 예금')
                 if not nm or not ct or len(nm)>120 or nm in NAMES:continue
+                product_rows+=1
                 g=text(row[grade].value) if grade is not None else '미확인'
                 raw=text(row[protect].value).upper() if protect is not None else ''
                 pr='보호' if raw in ('O','○','Y','보호','대상') else '비보호' if raw in ('X','×','N','비보호','미보호','비대상') else '미확인'
                 pairs=[(n,excel_rate(row[j])) for j,n in term_cols.items()] if term_cols else [(term_months(row[term].value),excel_rate(row[ri]))]
                 for n,r in pairs:
                     if n and r:rows.append(make_row('mirae',nm,ct,n,r,p,url,g,pr))
-        if not rows:raise PensionError('미래에셋 엑셀에서 적용기간/상품유형/만기/금리 확인 실패')
+        if not rows:
+            pd=','.join(a+'~'+b for a,b in sorted(p_all))[:100] or '없음'
+            raise PensionError(f'미래에셋 엑셀 해석 실패 · 시트 {len(sheets)}개 · 확인기간 {pd} · 일치시트 {period_sheets} · 금리표 {header_tables} · 상품행 {product_rows}')
         return unique_rows(rows)
     finally:wb.close()

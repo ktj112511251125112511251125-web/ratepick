@@ -40,7 +40,12 @@ def rate(v):
     return f if math.isfinite(f) and 0 <= f <= 30 else None
 
 def parse_date(v):
-    m = re.fullmatch(r'(\d{4})[./-](\d{1,2})[./-](\d{1,2})', clean(v))
+    s = clean(v)
+    m = re.fullmatch(r'(\d{4})\s*[./년-]\s*(\d{1,2})\s*[./월-]\s*(\d{1,2})\s*[.일]?', s)
+    if not m:
+        m = re.fullmatch(r'(\d{4})(\d{2})(\d{2})', s)
+    if not m:
+        m = re.fullmatch(r'(\d{4})-(\d{2})-(\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?', s)
     try:
         return date(*map(int, m.groups())) if m else None
     except ValueError:
@@ -63,10 +68,11 @@ def mkrow(*, sector, bank, name, kind, term, base, maximum, source_url,
         notes=notes, month=disclosed, region=region, branch=branch,
         source_id=source_id, source_url=source_url, amount_basis=amount_basis)
 
-def parse_mg_detail(doc, today=None):
+def parse_mg_detail(doc, today=None, diagnostics=None):
     """Based on the published details/rate_0101.json structure. Unknown sections
     are not interpreted unless product type is explicit in the product title."""
     today = today or datetime.now(KST).date()
+    diagnostics = diagnostics if diagnostics is not None else {}
     bank = doc.get('bank') or {}
     code = clean(bank.get('gmgoCd') or doc.get('id'))
     name = clean(bank.get('gmgoNm'))
@@ -77,9 +83,16 @@ def parse_mg_detail(doc, today=None):
     for section, group in doc.items():
         if not isinstance(group, dict) or not isinstance(group.get('products'),list):
             continue
+        diagnostics['groups'] = diagnostics.get('groups',0)+1
         disclosed = parse_date(group.get('baseDate'))
-        if not disclosed or not 0 <= (today-disclosed).days <= 31:
+        if not disclosed:
+            diagnostics['invalid_dates'] = diagnostics.get('invalid_dates',0)+1
             continue
+        diagnostics.setdefault('dates',set()).add(disclosed.isoformat())
+        if not 0 <= (today-disclosed).days <= 31:
+            diagnostics['outdated'] = diagnostics.get('outdated',0)+1
+            continue
+        diagnostics['fresh_groups'] = diagnostics.get('fresh_groups',0)+1
         for product in group['products']:
             if not isinstance(product,dict): continue
             title = clean(product.get('title'))
@@ -96,7 +109,13 @@ def parse_mg_detail(doc, today=None):
             for ent in product.get('entries') or []:
                 if not isinstance(ent,dict): continue
                 term = ent.get('duration')
-                if isinstance(term,str) and term.isdigit(): term=int(term)
+                if isinstance(term,str):
+                    tm=re.fullmatch(r'(\d{1,3})\s*(?:개월)?',clean(term))
+                    if tm:term=int(tm.group(1))
+                    else:
+                        tm=re.fullmatch(r'(\d{1,2})년(?:\s*(\d{1,2})개월)?',clean(term))
+                        if tm:term=int(tm.group(1))*12+int(tm.group(2) or 0)
+                elif isinstance(term,float) and term.is_integer():term=int(term)
                 base = rate(ent.get('rate'))
                 # Zero/empty entries commonly mean not offered; omit, do not advertise.
                 if type(term) is not int or not 1 <= term <= 120 or base is None or base <= 0: continue
@@ -115,7 +134,7 @@ def parse_mg_detail(doc, today=None):
     return out
 
 def read_mg_archive(raw, today=None):
-    rows={}; files=0; fresh=0; rejected=0; total_bytes=0
+    rows={}; files=0; fresh=0; rejected=0; total_bytes=0; diag={}
     with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as archive:
         for member in archive:
             if not member.isfile() or not re.search(r'/details/rate_[^/]+\.json$',member.name): continue
@@ -124,7 +143,7 @@ def read_mg_archive(raw, today=None):
                 raise SourceError('MG 원본 크기 제한 초과')
             try:
                 with archive.extractfile(member) as fp: doc=json.load(fp)
-                parsed=parse_mg_detail(doc,today)
+                parsed=parse_mg_detail(doc,today,diag)
             except (ValueError,TypeError,AttributeError,KeyError):
                 rejected+=1;continue
             if parsed: fresh+=1
@@ -133,8 +152,16 @@ def read_mg_archive(raw, today=None):
                     # Distinct ambiguous rate options are retained rather than overwritten.
                     p['id'] += '|'+uid(p['base'])[:8]
                 rows[p['id']]=p
-    if files<1 or not rows:
-        raise SourceError('MG 금고별 자료 없음 또는 기준일 31일 초과')
+    dates=sorted(diag.get('dates',set()))
+    dates_text=(dates[0]+'~'+dates[-1]) if dates else '없음'
+    detail=(f'파일 {files}개 · 구조 오류 {rejected}개 · 기준일 {dates_text} · '
+            f'날짜미확인 {diag.get("invalid_dates",0)}표 · 31일범위밖 {diag.get("outdated",0)}표 · '
+            f'유효기간 {diag.get("fresh_groups",0)}표')
+    print('MG diagnostics:',detail)
+    if files<1:
+        raise SourceError('MG 원본 압축 내 금고별 파일 없음 · '+detail)
+    if not rows:
+        raise SourceError('MG 유효 금리 없음 · '+detail)
     return list(rows.values()),f'MG 원본 {files}개 금고 파일 중 유효 자료 {fresh}개 · 미수록/오류 {files-fresh}개 · 기본금리만 · 기준일 31일 이내 · 공개 GitHub 자료'
 
 def fetch_mg():
@@ -212,17 +239,43 @@ def wait_change(page, old, timeout=20):
         if sig and sig!=old: return sig
     raise SourceError('신협 검색/페이지 이동 후 결과 변화 없음')
 
+def parse_cu_total_labels(labels):
+    """Read the number from the official count label, including input values.
+    Only accept an unambiguous result; never infer the total from visible rows."""
+    totals=set()
+    for label in labels:
+        if len(label)>300:continue
+        m=re.search(r'검색된\s*금융\s*상품은\s*총\s*([\d,]+)\s*건',label)
+        if m:
+            n=m.group(1).replace(',','')
+            if n.isdigit():totals.add(int(n))
+    if len(totals)==1:return totals.pop()
+    raise SourceError('신협 전체 검색건수 확인 실패 · '+('건수 충돌' if totals else '결과 총계 표시 확인 필요'))
+
+
 def total_count(page):
-    # Match the explicit official total-count label, including an input value.
-    values=page.evaluate('''() => [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,div,span')]
-      .filter(e=>e.children.length<7 && /검색된\\s*금융\\s*상품은\\s*총/.test(e.textContent))
-      .map(e=>(e.innerText||'')+' '+[...e.querySelectorAll('input')].map(i=>i.value).join(' '))
-      .filter(t=>t.length<150)''')
-    for text in values:
-        m=re.search(r'총\s*([\d,]+)\s*건',text)
-        if not m: m=re.search(r'건\s*([\d,]+)\s*$',text)
-        if m: return int(m.group(1).replace(',',''))
-    raise SourceError('신협 전체 검색건수 확인 실패')
+    # The official result count is rendered in an input between 총 and 건.
+    # Read current DOM values, not the HTML value attribute (which may be stale).
+    labels=page.evaluate(r"""() => {
+      const out=[];
+      const candidates=[...document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,div,span,fieldset,label,strong,li,section')];
+      for(const e of candidates){
+        if(!/검색된\s*금융\s*상품은\s*총/.test(e.textContent||''))continue;
+        if((e.textContent||'').length>300)continue;
+        if(!e.getClientRects().length)continue;
+        const clone=e.cloneNode(true);
+        const actual=[...e.querySelectorAll('input')];
+        [...clone.querySelectorAll('input')].forEach((inp,i)=>{
+          inp.replaceWith(document.createTextNode(' '+(actual[i]?.value||'')+' '));
+        });
+        out.push(clone.textContent||'');
+      }
+      return out;
+    }""")
+    try:return parse_cu_total_labels(labels)
+    except SourceError:
+        print('CU diagnostics: total-count labels found:',len(labels), 'numeric-label candidates:',sum(bool(re.search(r'\d',x)) for x in labels))
+        raise
 
 def page_size(page):
     # Use only the explicitly labelled page-size select, not rate/region filters.
