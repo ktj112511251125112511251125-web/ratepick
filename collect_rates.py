@@ -84,6 +84,19 @@ def parse_woori(content):
 
 def check_mirae(content):
     """Detect the latest official DC/IRP proposal. Extraction awaits a real workbook test."""
+    # The live diagnostic returned a mojibake title (e.g. ÅðÁ÷¿¬±Ý).
+    # Korean legacy pages may lack a reliable charset declaration. Select the
+    # decoder only when the actual expected Korean disclosure text is present.
+    if isinstance(content,bytes):
+        for encoding in ('utf-8-sig','cp949','euc-kr'):
+            try: decoded=content.decode(encoding)
+            except UnicodeDecodeError: continue
+            if '퇴직연금' in decoded and re.search(r'상품\s*제안서',decoded):
+                content=decoded
+                print('MIRAE notice encoding:',encoding,flush=True)
+                break
+        else:
+            raise PensionError('미래에셋 공시 목록 문자 인코딩 또는 제목 확인 실패')
     soup=BeautifulSoup(content,'html.parser'); candidates=[]
     for tr in soup.find_all('tr'):
         text=clean(tr.get_text(' ',strip=True))
@@ -98,7 +111,7 @@ def check_mirae(content):
             u=urljoin(MIRAE,a.get('href',''))
             if urlparse(u).hostname in ('securities.miraeasset.com','trading.securities.miraeasset.com') and 'attachmentId=' in u:href=u;break
         candidates.append((f'{y:04d}-{mo:02d}',href))
-    if not candidates:raise ValueError('DC/IRP 상품제안서 목록 확인 실패')
+    if not candidates:raise PensionError('미래에셋 DC/IRP 상품제안서 목록 확인 실패')
     month=max(m for m,_ in candidates); href=next((u for m,u in candidates if m==month and u),None)
     return month,href
 

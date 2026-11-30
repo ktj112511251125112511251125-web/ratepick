@@ -159,7 +159,7 @@ def read_mg_archive(raw, today=None):
             f'유효기간 {diag.get("fresh_groups",0)}표')
     print('MG diagnostics:',detail)
     if files<1:
-        raise SourceError('MG 원본 압축 내 금고별 파일 없음 · '+detail)
+        raise SourceError('MG 제공 원본에 개별 금고 금리 파일 없음 · 외부 데이터 원본 확인 필요 · '+detail)
     if not rows:
         raise SourceError('MG 유효 금리 없음 · '+detail)
     return list(rows.values()),f'MG 원본 {files}개 금고 파일 중 유효 자료 {fresh}개 · 미수록/오류 {files-fresh}개 · 기본금리만 · 기준일 31일 이내 · 공개 GitHub 자료'
@@ -300,6 +300,57 @@ def page_size(page):
             return best[0]
     return 10
 
+def verify_cu_summary(tables, kind, term=12, amount=10_000_000):
+    """Validate the exact rendered search-summary cells, not the concatenated HTML.
+
+    2026-11-30 public-source log: the amount is displayed as 10,000,000
+    without a won suffix; the period is a rendered summary cell, not a select.
+    The saving summary also starts with an extra accumulation-method column.
+    """
+    matches=[]
+    for t in tables:
+        caption=compact(t.get('caption',''))
+        if not all(k in caption for k in ('저축금액','저축예정기간','지역선택')):
+            continue
+        for h in t.get('head',[]):
+            headers=[compact(x) for x in h.split('\t')]
+            needed=['저축금액','저축예정기간','지역선택','하위지역선택','가입방식','페이지별리스트']
+            if not all(headers.count(x)==1 for x in needed):continue
+            for row in t.get('firstRows',[]):
+                cells=[compact(x) for x in row.split('\t')]
+                if len(cells)!=len(headers):continue
+                fields=dict(zip(headers,cells))
+                a=fields['저축금액'].replace(',','').removesuffix('원')
+                if not a.isdigit() or int(a)!=amount:continue
+                if fields['저축예정기간']!=f'{term}개월':continue
+                if any(fields[k]!='전체' for k in ('지역선택','하위지역선택','가입방식')):continue
+                if fields.get('검색조합명',fields.get('조합명','')):continue
+                if kind=='saving' and fields.get('적립방식')!='전체':continue
+                size=fields['페이지별리스트']
+                if not size.isdigit() or not 5<=int(size)<=500:continue
+                matches.append(int(size))
+    if len(set(matches))!=1:
+        raise SourceError('신협 실제 검색 정보 표에서 금액/기간/전국/가입방식/페이지 크기 확인 실패')
+    return matches[0]
+
+
+def rendered_cu_summary(page, kind, term):
+    # The same DOM innerText fields that appeared in the user's successful diagnostic.
+    tables=page.evaluate(r"""() => [...document.querySelectorAll('table')]
+      .filter(t=>t.getClientRects().length).map(t=>({
+       caption:t.caption?.innerText||'',
+       head:[...t.querySelectorAll('thead tr')].map(r=>r.innerText),
+       firstRows:[...t.querySelectorAll('tbody tr')].slice(0,2).map(r=>r.innerText)
+      }))""")
+    size=verify_cu_summary(tables,kind,term)
+    actual=page.locator('#listMaxCnt')
+    if actual.count()==1 and actual.is_visible():
+        value=actual.input_value()
+        if not value.isdigit() or int(value)!=size:
+            raise SourceError('신협 검색 결과 페이지 크기와 선택값 불일치')
+    return size
+
+
 def get_cu_rows(kind, term=12):
     from playwright.sync_api import sync_playwright
     rows={}; count=bad=0; deadline=time.monotonic()+750
@@ -323,16 +374,10 @@ def get_cu_rows(kind, term=12):
             elif len(candidates)==1:candidates[0].click()
             else:visible_one(page.get_by_text('검색',exact=True),'검색 버튼').click()
             wait_change(page,old)
-            size=page_size(page); total=total_count(page)
+            page_size(page); total=total_count(page)
             if total<=0 or total>50000:raise SourceError('신협 검색건수 비정상')
-            # Confirm the public displayed search summary, not an inferred result term.
-            soup=BeautifulSoup(page.content(),'html.parser')
-            confirmed=False
-            for table in soup.find_all('table'):
-                txt=compact(table.get_text(' ',strip=True))
-                if all(x in txt for x in ('저축금액','저축예정기간','지역선택',f'{term}개월','전체')) and ('10,000,000원' in txt or '10000000원' in txt):
-                    confirmed=True;break
-            if not confirmed:raise SourceError('신협 조회 금액/기간 확인 실패')
+            size=rendered_cu_summary(page,kind,term)
+            print(f'CU verified search: {kind}, {term} months, 10,000,000 KRW, {total} results, {size} rows/page',flush=True)
             pages=math.ceil(total/size)
             if pages>250: raise SourceError('신협 페이지 수 과다 · 페이지별 리스트 확대 필요')
             seen=set()
@@ -344,6 +389,7 @@ def get_cu_rows(kind, term=12):
                 parsed,raw,invalid=parse_cu_page(content,kind,term)
                 if raw==0:raise SourceError('신협 결과 상품 행 없음')
                 count+=raw;bad+=invalid
+                if n==1 or n%10==0: print(f'CU {kind} page {n}/{pages}: {count}/{total} rows',flush=True)
                 for row in parsed:rows[row['id']]=row
                 if count>=total:break
                 if n==pages:break
