@@ -1,0 +1,51 @@
+name: RATEPICK - Collect and publish
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 22,9 * * *' # KST 07:17 and 18:17
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: ratepick-pages
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - name: Collect public rates
+        env:
+          FSS_API_KEY: ${{ secrets.FSS_API_KEY }}
+        run: python collect_rates.py
+      - name: Keep latest successful source data
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add site/data/rates.json
+          if ! git diff --cached --quiet; then
+            git commit -m 'Update public rate data'
+            git push origin HEAD:main
+          fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+          retention-days: 1
+  deploy:
+    needs: collect
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish
+        id: deployment
+        uses: actions/deploy-pages@v4
