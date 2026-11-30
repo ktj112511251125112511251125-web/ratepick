@@ -1,0 +1,144 @@
+name: RATEPICK - Diagnose public sources
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [mg, cu-deposit, cu-saving, mirae, samsung]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Install browser
+        if: matrix.source == 'cu-deposit' || matrix.source == 'cu-saving' || matrix.source == 'samsung'
+        run: python -m playwright install --with-deps chromium
+      - name: Inspect public source (no API key, no deployment)
+        env:
+          SOURCE: ${{ matrix.source }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          python - <<'PY'
+          import os, io, json, re, tarfile, traceback, collections
+          import cooperative as c
+          import pension as p
+          import collect_rates as main
+          from bs4 import BeautifulSoup
+          from urllib.parse import urlparse
+          from urllib.request import Request, urlopen
+          source = os.environ['SOURCE']
+          class Done(Exception): pass
+          def log(*args): print(*args, flush=True)
+          def clipped(v, limit=240):
+              return ' '.join(str(v or '').split())[:limit]
+          def mg():
+              original = c.read_mg_archive
+              def inspect(raw, *args, **kwargs):
+                  with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as arc:
+                      members = [m for m in arc.getmembers() if m.isfile()]
+                      log('MG archive file count:', len(members))
+                      log('MG extension counts:', dict(collections.Counter(os.path.splitext(m.name)[1] for m in members)))
+                      log('MG first paths:', json.dumps([m.name for m in members[:25]], ensure_ascii=False))
+                      jm = [m for m in members if m.name.lower().endswith('.json')]
+                      log('MG JSON paths:', json.dumps([m.name for m in jm[:25]], ensure_ascii=False))
+                      log('MG paths containing rate:', json.dumps([m.name for m in members if 'rate' in m.name.lower()][:20], ensure_ascii=False))
+                      chosen = [m for m in jm if re.search(r'rate_|report_mat|banks[.]json',m.name,re.I)][:3]
+                      if not chosen: chosen=jm[:3]
+                      for m in chosen:
+                          if m.size > 12_000_000: continue
+                          try:
+                              with arc.extractfile(m) as f: obj=json.load(f)
+                              log('MG JSON sample:',m.name,'type:',type(obj).__name__)
+                              if isinstance(obj,dict):
+                                  log(' keys:',list(obj)[:25])
+                                  for k,v in list(obj.items())[:12]:
+                                      if isinstance(v,dict):
+                                          log(' ',k,'keys:',list(v)[:15], 'baseDate:',v.get('baseDate'))
+                                      elif isinstance(v,list):
+                                          log(' ',k,'length:',len(v),'first keys:',list(v[0])[:15] if v and isinstance(v[0],dict) else None)
+                              elif isinstance(obj,list):
+                                  log(' length:',len(obj),'first keys:',list(obj[0])[:20] if obj and isinstance(obj[0],dict) else None)
+                          except Exception as exc: log(' sample read error:', type(exc).__name__)
+                  return original(raw,*args,**kwargs)
+              c.read_mg_archive=inspect
+              rows,message=c.fetch_mg()
+              log('MG parsed:',len(rows),message)
+          def cu(kind):
+              original=c.total_count
+              def inspect(page):
+                  log('CU final public URL host:',urlparse(page.url).hostname)
+                  info=page.evaluate(r'''() => ({tables:[...document.querySelectorAll('table')].filter(t=>t.getClientRects().length).slice(0,15).map(t=>({caption:t.caption?.innerText||'',head:[...t.querySelectorAll('thead tr')].slice(0,2).map(r=>r.innerText.slice(0,500)),firstRows:[...t.querySelectorAll('tbody tr')].slice(0,2).map(r=>r.innerText.slice(0,500))})),controls:[...document.querySelectorAll('input:not([type=hidden]):not([type=password]),select')].filter(e=>e.getClientRects().length).slice(0,70).map(e=>({tag:e.tagName,type:e.type,id:e.id,name:e.name,checked:!!e.checked,label:[...e.labels||[]].map(x=>x.innerText).join(' ').slice(0,100),value:String(e.value||'').slice(0,80)}))})''')
+                  log('CU tables and visible public search controls:',json.dumps(info,ensure_ascii=False))
+                  n=original(page); log('CU reported total:',n)
+                  return n
+              c.total_count=inspect
+              parse=c.parse_cu_page
+              def first_page(*args,**kwargs):
+                  rows,n,bad=parse(*args,**kwargs)
+                  log('CU first page parsed:',len(rows),'raw:',n,'invalid:',bad)
+                  raise Done('First page checked; no nationwide pagination needed for diagnosis')
+              c.parse_cu_page=first_page
+              c.get_cu_rows(kind,12)
+          def mirae():
+              from openpyxl import load_workbook
+              data=main.download(main.MIRAE)
+              soup=BeautifulSoup(data,'html.parser')
+              log('MIRAE list bytes:',len(data),'title:',clipped(soup.title.get_text(' ',strip=True) if soup.title else ''))
+              for tr in soup.find_all('tr'):
+                  txt=clipped(tr.get_text(' ',strip=True),550)
+                  if '상품제안서' in txt and re.search(r'20\d\d',txt):
+                      log('MIRAE proposal row:',txt)
+                      for a in tr.find_all('a'):
+                          log(' attachment label:',clipped(a.get_text(' ',strip=True)), 'href type:',clipped(a.get('href'),180))
+                      break
+              month,href=main.check_mirae(data)
+              log('MIRAE selected month:',month,'file:',href)
+              if not href: raise p.PensionError('DC/IRP Excel URL missing')
+              raw=main.download(href)
+              log('MIRAE file bytes:',len(raw),'xlsx signature:',raw.startswith(b'PK'))
+              wb=load_workbook(io.BytesIO(raw),read_only=True,data_only=True)
+              try:
+                  log('MIRAE sheets:',wb.sheetnames)
+                  for ws in wb.worksheets[:12]:
+                      log('MIRAE sheet:',ws.title,'dimensions:',ws.max_row,ws.max_column)
+                      for i,r in enumerate(ws.iter_rows(max_row=min(ws.max_row or 35,35),max_col=min(ws.max_column or 30,30),values_only=True),1):
+                          vals=[clipped(v,100) for v in r if v is not None]
+                          s=' '.join(vals)
+                          if i<=3 or re.search(r'적용기간|적용 기간|제공기관|금리|상품종류|상품유형|만기',s):
+                              log(' row',i,clipped(s,400))
+              finally: wb.close()
+              rows=p.parse_mirae_xlsx(raw,month,href)
+              log('MIRAE parsed rows:',len(rows))
+          def samsung():
+              def inspect(url):
+                  try:
+                      with urlopen(Request(url,headers={'User-Agent':'RATEPICK public-disclosure diagnostic/1.0'}),timeout=25) as r:
+                          raw=r.read(24_000_001)
+                          log('SAMSUNG HTTP:',r.status,'host:',urlparse(r.url).hostname,'bytes:',len(raw),'type:',r.headers.get('Content-Type'))
+                          if len(raw)>24_000_000: raise ValueError('Response size limit')
+                          return raw
+                  except Exception as e:
+                      log('SAMSUNG HTTP error:',type(e).__name__,getattr(e,'code',None))
+                      raise
+              rows=p.fetch_html_rates('samsung',inspect)
+              log('SAMSUNG parsed rows:',len(rows))
+          try:
+              log('SOURCE:',source)
+              if source=='mg': mg()
+              elif source.startswith('cu-'): cu(source.split('-',1)[1])
+              elif source=='mirae': mirae()
+              elif source=='samsung': samsung()
+              log('DIAGNOSIS FINISHED')
+          except Done as exc:
+              log('DIAGNOSIS FINISHED:',exc)
+          except Exception:
+              traceback.print_exc()
+              log('DIAGNOSIS FINISHED WITH SOURCE ERROR (see traceback above)')
+          PY
