@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - name: Install Chromium for CU public disclosure
+      - name: Install Chromium for CU and DC public disclosures
         continue-on-error: true
         run: python -m playwright install --with-deps chromium
       - run: python -m unittest discover -s tests -v
