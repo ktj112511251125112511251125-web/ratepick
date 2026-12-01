@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: ${{ fromJSON(inputs.source == 'all' && '["mg","cu-deposit","cu-saving","mirae","samsung","nh","post","suhyup","forest"]' || inputs.source == 'rescue' && '["mirae","mg","samsung","nh","post","suhyup"]' || format('["{0}"]', inputs.source)) }}
+        source: ${{ fromJSON(inputs.source == 'all' && '["mg","cu-deposit","cu-saving","mirae","samsung","nh","post","suhyup","forest"]' || inputs.source == 'rescue' && '["mg","samsung","nh","post","suhyup","forest"]' || format('["{0}"]', inputs.source)) }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v5
@@ -166,9 +166,13 @@ jobs:
               traceback.print_exc()
               log('DIAGNOSIS FINISHED WITH SOURCE ERROR (see traceback above)')
           PY
+      - name: Public HTTP and table evidence
+        if: always() && contains(fromJSON('["mg","samsung","nh","post","suhyup","forest"]'), matrix.source)
+        continue-on-error: true
+        run: python probe_sources.py "${{ matrix.source }}" --output diagnostics
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ratepick-diagnostic-${{ matrix.source }}
           path: diagnostics/
-          retention-days: 7
+          retention-days: 3
