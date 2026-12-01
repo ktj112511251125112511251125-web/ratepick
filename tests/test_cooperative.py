@@ -12,7 +12,9 @@ class CooperativeTests(unittest.TestCase):
         self.assertEqual(rows[0]['base'],3.9);self.assertIsNone(rows[0]['max']);self.assertEqual(rows[0]['region'],'서울 종로구')
         self.assertEqual(rows[1]['savingType'],'정액적립식');self.assertEqual(rows[2]['savingType'],'자유적립식');self.assertEqual(rows[0]['month'],'2026-11-22')
     def test_mg_stale(self):
-        self.assertEqual(parse_mg_detail(self.mg_doc('2026/09/01'),date(2026,11,30)),[])
+        rows=parse_mg_detail(self.mg_doc('2026/09/01'),date(2026,11,30))
+        self.assertEqual(len(rows),3);self.assertEqual(rows[0]['month'],'2026-09-01')
+        self.assertEqual(parse_mg_detail(self.mg_doc('2026/12/01'),date(2026,11,30)),[])
     def test_mg_archive(self):
         buf=io.BytesIO();payload=json.dumps(self.mg_doc()).encode()
         with tarfile.open(fileobj=buf,mode='w:gz') as t:

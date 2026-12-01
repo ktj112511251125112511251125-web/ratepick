@@ -16,8 +16,8 @@ class FixTests(unittest.TestCase):
         b=io.BytesIO(); data=json.dumps(doc).encode()
         with tarfile.open(fileobj=b,mode='w:gz') as t:
             m=tarfile.TarInfo('repo/details/rate_0101.json');m.size=len(data);t.addfile(m,io.BytesIO(data))
-        with self.assertRaisesRegex(SourceError,'2026-09-01.*31일범위밖 1표'):
-            read_mg_archive(b.getvalue(),date(2026,11,30))
+        rows,message=read_mg_archive(b.getvalue(),date(2026,11,30))
+        self.assertEqual(rows[0]['month'],'2026-09-01');self.assertIn('31일 경과',message)
     def test_cu_count(self):
         self.assertEqual(parse_cu_total_labels(['검색된 금융 상품은 총  1,234 건 입니다.']*2),1234)
         with self.assertRaises(SourceError):parse_cu_total_labels(['검색된 금융 상품은 총 건 입니다.'])

@@ -43,11 +43,13 @@ class V20Tests(unittest.TestCase):
         html=DATE+'<table><tr><th colspan="2">구분</th><th>금리</th><th colspan="2">구분</th><th>금리</th></tr><tr><td>정기예탁금</td><td>12개월 이상</td><td>3.21</td><td>정기적금</td><td>1년</td><td>3.9</td></tr></table>'
         rows=parse_nh(html,'모의농협','모의지역','https://example.com',TODAY)
         self.assertEqual([(r['kind'],r['term'],r['base'],r['max']) for r in rows],[('deposit',12,3.21,None),('saving',12,3.9,None)])
-        with self.assertRaises(SourceError):parse_nh(html.replace('12월 1일','8월 1일'),'모의농협','지역','https://example.com',TODAY)
+        self.assertEqual(parse_nh(html.replace('12월 1일','8월 1일'),'모의농협','지역','https://example.com',TODAY)[0]['month'],'2026-08-01')
+        with self.assertRaises(SourceError):parse_nh(html.replace('12월 1일','12월 3일'),'모의농협','지역','https://example.com',TODAY)
     def test_post_personal_only(self):
         html='<p>조회시간: 2026년 12월 2일</p><h3>정기예금</h3><table><tr><th>구분</th><th>가입기간</th><th>기본이율(%)</th></tr><tr><td>개인</td><td>12개월</td><td>3.2</td></tr><tr><td>법인</td><td>12개월</td><td>9.9</td></tr><tr><td>개인 월이자지급</td><td>12개월</td><td>5.5</td></tr></table>'
         self.assertEqual([(r['term'],r['base']) for r in parse_post(html,today=TODAY)],[(12,3.2)])
-        with self.assertRaises(SourceError):parse_post(html.replace('12월 2일','12월 1일'),today=TODAY)
+        self.assertEqual(parse_post(html.replace('12월 2일','12월 1일'),today=TODAY)[0]['month'],'2026-12-01')
+        with self.assertRaises(SourceError):parse_post(html.replace('12월 2일','12월 3일'),today=TODAY)
     def test_mg_qualified_table(self):
         html='<h1>모의새마을금고</h1>'+DATE+'<table><tr><th>상품명</th><th>가입기간</th><th>기본금리(%)</th></tr><tr><td>정기예탁금</td><td>12개월</td><td>3.3</td></tr></table>'
         url='https://www.kfcc.co.kr/map/main.do'
@@ -57,7 +59,8 @@ class V20Tests(unittest.TestCase):
     def test_suhyup_stale_and_variable(self):
         html='<table><tr><th>상품명</th><th>가입기간</th><th>금리</th><th>기준일</th><th>비고</th></tr><tr><td>정기예탁금</td><td>1년</td><td>3.5</td><td>2026.12.01</td><td></td></tr><tr><td>정기적금</td><td>1년</td><td>9.9</td><td>2026.12.01</td><td>변동금리</td></tr></table>'
         self.assertEqual([(r['term'],r['base']) for r in parse_suhyup(html,today=TODAY)],[(12,3.5)])
-        with self.assertRaises(SourceError):parse_suhyup(html.replace('2026.12.01','2025.06.04'),today=TODAY)
+        self.assertEqual(parse_suhyup(html.replace('2026.12.01','2025.06.04'),today=TODAY)[0]['month'],'2025-06-04')
+        with self.assertRaises(SourceError):parse_suhyup(html.replace('2026.12.01','2026.12.03'),today=TODAY)
     def test_term_conservative(self):
         for term in ['12개월 미만','1개월 이내','100만원','12개월 회전','매월','3일 이상']:
             self.assertIsNone(explicit_term(term),term)
