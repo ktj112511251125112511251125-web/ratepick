@@ -209,9 +209,6 @@ def fetch_registered_mg(artifact_dir=None,get=_public_get):
     return out,f'공식 등록 {len(MG_REGISTRY)}개 중 {ok}개 · '+('예금·적금' if kinds=={'deposit','saving'} else '예금만' if kinds=={'deposit'} else '적금만')+' · 전국 전체 아님 · 기본금리만'
 
 def inspect_public_map(artifact_dir=None):
-    try:return fetch_registered_mg(artifact_dir)
-    except SourceError as direct:
-        try:return _legacy_map(artifact_dir)
-        except Exception as fallback:
-            detail=str(fallback) if isinstance(fallback,SourceError) else type(fallback).__name__
-            raise SourceError(str(direct)+' / 지도: '+detail) from fallback
+    # Region directory and normal form submission replace the failing guessed GET route.
+    from mg_session import fetch_session_mg
+    return fetch_session_mg(artifact_dir)

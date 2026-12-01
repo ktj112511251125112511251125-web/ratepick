@@ -12,6 +12,7 @@ from pension import fetch_html_rates, parse_dc_html, parse_mirae_xlsx, PensionEr
 from cooperative import fetch_mg, get_cu_rows, SourceError, MG_REPO, CU_URLS
 from regional_rates import fetch_nh, fetch_post, fetch_suhyup, NH, SUHYUP, FOREST, POST
 from mg_direct import inspect_public_map
+from verified_seed import seed_rows
 
 ROOT=Path(__file__).resolve().parent
 OUTPUT=ROOT/'site/data/rates.json'
@@ -254,9 +255,9 @@ def collect():
         except Exception as ex:
             # Never print exception contents containing a secret-bearing API URL.
             detail=''
-            if sid in ('mg','cu-deposit','cu-saving','nh','post') and isinstance(ex,SourceError):
+            if sid in ('mg','cu-deposit','cu-saving','nh','post','suhyup','forest') and isinstance(ex,SourceError):
                 detail=str(ex)
-            elif sid in ('mg','cu-deposit','cu-saving','nh','post'):
+            elif sid in ('mg','cu-deposit','cu-saving','nh','post','suhyup','forest'):
                 detail='공개자료 접속/형식 확인 필요'
             if sid in ('woori','kis','samsung','mirae') and isinstance(ex,PensionError):
                 detail=str(ex)[:250]
@@ -275,6 +276,14 @@ def collect():
                     status='snapshot'
                     prefix=f'{today[:7]} 공시 미확인 · {month} 자료 조회/해석 실패'
             s.update(status=status,message=f'{prefix} ({type(ex).__name__})'+(f' · {detail}' if detail else '')+' · 저장된 최근 공시 유지')
+            # A verified dated extract can bootstrap a never-collected source.
+            # Do not report a successful live collection or replace any existing rows.
+            if not s.get('rows') and not s.get('last_success') and sid in ('mg','nh'):
+                seed=seed_rows(sid,datetime.now(KST).date())
+                if seed:
+                    s.update(rows=seed,status='snapshot',message=s['message']+f' · 공식 공시 수동 발췌 {len(seed)}개(기준일 {seed[0]["month"]}, 자동수집 미성공, 일부 금고/조합만)')
+            elif s.get('rows') and all(r.get('manual_snapshot') for r in s['rows']):
+                s.update(status='snapshot',message=s['message']+' · 공식 공시 수동 발췌 유지(자동수집 미성공)')
             if detail:print(f'{sid}: {detail}')
         finally:print(f'{sid}: {s.get("status")} / {len(s.get("rows",[]))} rows')
     state['updated_at']=stamp

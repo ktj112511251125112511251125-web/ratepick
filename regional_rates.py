@@ -71,7 +71,20 @@ def get_category(value):
 
 
 def section_date(table, whole_dates):
-    # Prefer a preceding explicit date; stop at another table if no scope evidence.
+    # The public table may have a bare text date immediately before the table.
+    # Search only the preceding document section, excluding other tables.
+    for node in table.previous_elements:
+        if getattr(node,'name',None)=='table':break
+        if getattr(node,'name',None) in ('script','style'):continue
+        if not isinstance(node,str) or not node.strip():continue
+        parent=getattr(node,'parent',None)
+        if parent and parent.find_parent('table'):break
+        if parent and parent.name in ('script','style'):continue
+        raw=clean(node)
+        if len(raw)<=160:
+            ds=disclosure_dates(raw)
+            if len(ds)==1:return next(iter(ds))
+    # Prefer a preceding explicit date label in an actual section heading.
     for tag in table.find_all_previous(['h1','h2','h3','h4','h5','h6','p','strong','caption','div'],limit=100):
         raw=clean(tag.get_text(' ',strip=True))
         if len(raw)>160:continue
@@ -107,7 +120,7 @@ def parse_nh(content,bank,region,url,today=None):
         # Named annual-rate column(s) must be present. Never use loan, early withdrawal, or maturity-after columns.
         for i,head in enumerate(rows[:4]):
             h=[compact(x) for x in head]
-            if not any(x in h for x in ('금리','기본금리','이율(만기)','년이율','세전이율','금리(세전이율)')):continue
+            if not any(x in h for x in ('금리','금리(%)','기본금리','기본금리(%)','이율(만기)','년이율','연이율','세전이율','금리(세전이율)')):continue
             for rr in rows[i+1:]:
                 for j,name in enumerate(rr):
                     cat=get_category(name)
@@ -119,7 +132,7 @@ def parse_nh(content,bank,region,url,today=None):
                     maximum=positive(rr[max_idx]) if max_idx is not None and max_idx<len(rr) else None
                     if maximum is not None and maximum<base:continue
                     # The next column must be explicitly a rate column, except for merged generic '구분' headers.
-                    if j+2>=len(h) or h[j+2] not in ('금리','기본금리','이율(만기)','년이율','세전이율','금리(세전이율)'):continue
+                    if j+2>=len(h) or h[j+2] not in ('금리','금리(%)','기본금리','기본금리(%)','이율(만기)','년이율','연이율','세전이율','금리(세전이율)'):continue
                     kind,st=cat
                     out.append(mkrow(sector='other',bank=bank,name=clean(name),kind=kind,term=n,base=base,maximum=maximum,
                         source_url=url,source_id='nh',disclosed=d.isoformat(),region=region,branch=bank,compound=None,saving_type=st,
@@ -213,8 +226,18 @@ def fetch_post(download):
                     for group in ('목돈굴리기상품','묵돈마련상품','목돈마련상품'):
                         try:
                             loc=page.locator('select').filter(has=page.locator('option',has_text=re.compile('^'+group+'$')))
-                            if loc.count()!=1:continue
-                            loc.select_option(label=group,timeout=3000)
+                            if loc.count()==1 and loc.is_visible():
+                                loc.select_option(label=group,timeout=3000)
+                            else:
+                                # The official page also uses a custom dropdown link.
+                                trigger=page.get_by_role('link',name=re.compile(r'^(인터넷가입상품|입출금이 자유로운상품|목돈굴리기상품|묵돈마련상품|목돈마련상품)$'))
+                                visible=[trigger.nth(j) for j in range(min(trigger.count(),15)) if trigger.nth(j).is_visible()]
+                                if len(visible)!=1:continue
+                                visible[0].click(timeout=3000)
+                                options=page.get_by_text(group,exact=True)
+                                visible_options=[options.nth(j) for j in range(min(options.count(),15)) if options.nth(j).is_visible()]
+                                if len(visible_options)!=1:continue
+                                visible_options[0].click(timeout=3000)
                             try:page.wait_for_load_state('networkidle',timeout=4000)
                             except Exception:pass
                             # Selection may update data automatically or require public search button.
