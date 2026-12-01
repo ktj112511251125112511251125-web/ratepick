@@ -1,6 +1,12 @@
 name: RATEPICK - Collect and publish
 on:
   workflow_dispatch:
+    inputs:
+      sources:
+        description: "Source IDs (comma separated), blank = all"
+        required: false
+        default: ""
+        type: string
   schedule:
     - cron: '17 22,9 * * *' # KST 07:17 and 18:17
 permissions:
@@ -27,6 +33,7 @@ jobs:
       - name: Collect public rates
         env:
           FSS_API_KEY: ${{ secrets.FSS_API_KEY }}
+          RATEPICK_SOURCES: ${{ inputs.sources }}
         run: python collect_rates.py
       - name: Keep latest successful source data
         run: |

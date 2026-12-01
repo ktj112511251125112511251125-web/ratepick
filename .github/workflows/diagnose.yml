@@ -1,6 +1,13 @@
 name: RATEPICK - Diagnose public sources
 on:
   workflow_dispatch:
+    inputs:
+      source:
+        description: "Source to inspect (all or one source ID)"
+        default: "mirae"
+        required: true
+        type: choice
+        options: [all, mirae, mg, samsung, nh, post, suhyup, forest, cu-deposit, cu-saving]
 permissions:
   contents: read
 jobs:
@@ -10,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: [mg, cu-deposit, cu-saving, mirae, samsung]
+        source: ${{ fromJSON(inputs.source == 'all' && '["mg","cu-deposit","cu-saving","mirae","samsung","nh","post","suhyup","forest"]' || format('["{0}"]', inputs.source)) }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v5
@@ -18,14 +25,15 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - name: Install browser
-        if: matrix.source == 'cu-deposit' || matrix.source == 'cu-saving' || matrix.source == 'samsung'
+        if: matrix.source == 'cu-deposit' || matrix.source == 'cu-saving' || matrix.source == 'samsung' || matrix.source == 'mg' || matrix.source == 'post'
         run: python -m playwright install --with-deps chromium
       - name: Inspect public source (no API key, no deployment)
         env:
           SOURCE: ${{ matrix.source }}
           PYTHONUNBUFFERED: '1'
         run: |
-          python - <<'PY'
+          mkdir -p diagnostics
+          python - <<'PY' 2>&1 | tee diagnostics/source.log
           import os, io, json, re, tarfile, traceback, collections
           import cooperative as c
           import pension as p
@@ -68,7 +76,11 @@ jobs:
                           except Exception as exc: log(' sample read error:', type(exc).__name__)
                   return original(raw,*args,**kwargs)
               c.read_mg_archive=inspect
-              rows,message=c.fetch_mg()
+              try:
+                  rows,message=c.fetch_mg()
+              except Exception as exc:
+                  log('MG archive error:',type(exc).__name__,clipped(exc))
+                  rows,message=main.inspect_public_map('diagnostics')
               log('MG parsed:',len(rows),message)
           def cu(kind):
               original=c.total_count
@@ -88,7 +100,8 @@ jobs:
               c.get_cu_rows(kind,12)
           def mirae():
               from openpyxl import load_workbook
-              data=main.download(main.MIRAE)
+              try: data=main.download(main.MIRAE)
+              except Exception: data=main.download(main.MIRAE.replace('https://securities.','https://trading.securities.'))
               soup=BeautifulSoup(data,'html.parser')
               log('MIRAE list bytes:',len(data),'title:',clipped(soup.title.get_text(' ',strip=True) if soup.title else ''))
               for tr in soup.find_all('tr'):
@@ -98,21 +111,22 @@ jobs:
                       for a in tr.find_all('a'):
                           log(' attachment label:',clipped(a.get_text(' ',strip=True)), 'href type:',clipped(a.get('href'),180))
                       break
-              month,href=main.check_mirae(data)
+              month,href=main.mirae_notice()
               log('MIRAE selected month:',month,'file:',href)
               if not href: raise p.PensionError('DC/IRP Excel URL missing')
               raw=main.download(href)
               log('MIRAE file bytes:',len(raw),'xlsx signature:',raw.startswith(b'PK'))
-              wb=load_workbook(io.BytesIO(raw),read_only=True,data_only=True)
+              wb=load_workbook(io.BytesIO(raw),read_only=False,data_only=True,keep_links=False)
               try:
                   log('MIRAE sheets:',wb.sheetnames)
                   for ws in wb.worksheets[:12]:
                       log('MIRAE sheet:',ws.title,'dimensions:',ws.max_row,ws.max_column)
-                      for i,r in enumerate(ws.iter_rows(max_row=min(ws.max_row or 35,35),max_col=min(ws.max_column or 30,30),values_only=True),1):
-                          vals=[clipped(v,100) for v in r if v is not None]
+                      log(' merged cells:', ', '.join(str(x) for x in list(ws.merged_cells.ranges)[:60]))
+                      for i,r in enumerate(ws.iter_rows(max_row=min(ws.max_row or 100,100),max_col=min(ws.max_column or 60,60)),1):
+                          vals=[f'{cell.coordinate}={clipped(cell.value,80)} [{clipped(cell.number_format,30)}]' for cell in r if cell.value is not None]
                           s=' '.join(vals)
-                          if i<=3 or re.search(r'적용기간|적용 기간|제공기관|금리|상품종류|상품유형|만기',s):
-                              log(' row',i,clipped(s,400))
+                          if i<=8 or re.search(r'적용기간|적용 기간|제공기관|금리|상품종류|상품유형|만기',s):
+                              log(' row',i,clipped(s,900))
               finally: wb.close()
               rows=p.parse_mirae_xlsx(raw,month,href)
               log('MIRAE parsed rows:',len(rows))
@@ -135,6 +149,12 @@ jobs:
               elif source.startswith('cu-'): cu(source.split('-',1)[1])
               elif source=='mirae': mirae()
               elif source=='samsung': samsung()
+              elif source in ('nh','post','suhyup'):
+                  fn={'nh':main.fetch_nh,'post':main.fetch_post,'suhyup':main.fetch_suhyup}[source]
+                  rows,message=fn(main.download)
+                  log('PARSED:',len(rows),message)
+              elif source=='forest':
+                  log('Forest: official branch rate table and effective date not verified; no automatic collection')
               log('DIAGNOSIS FINISHED')
           except Done as exc:
               log('DIAGNOSIS FINISHED:',exc)
@@ -142,3 +162,9 @@ jobs:
               traceback.print_exc()
               log('DIAGNOSIS FINISHED WITH SOURCE ERROR (see traceback above)')
           PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ratepick-diagnostic-${{ matrix.source }}
+          path: diagnostics/
+          retention-days: 7
