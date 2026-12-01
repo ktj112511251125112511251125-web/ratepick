@@ -4,20 +4,20 @@ on:
     inputs:
       source:
         description: "Source to inspect (all or one source ID)"
-        default: "mirae"
+        default: "rescue"
         required: true
         type: choice
-        options: [all, mirae, mg, samsung, nh, post, suhyup, forest, cu-deposit, cu-saving]
+        options: [rescue, all, mirae, mg, samsung, nh, post, suhyup, forest, cu-deposit, cu-saving]
 permissions:
   contents: read
 jobs:
   inspect:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        source: ${{ fromJSON(inputs.source == 'all' && '["mg","cu-deposit","cu-saving","mirae","samsung","nh","post","suhyup","forest"]' || format('["{0}"]', inputs.source)) }}
+        source: ${{ fromJSON(inputs.source == 'all' && '["mg","cu-deposit","cu-saving","mirae","samsung","nh","post","suhyup","forest"]' || inputs.source == 'rescue' && '["mirae","mg","samsung","nh","post","suhyup"]' || format('["{0}"]', inputs.source)) }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v5
@@ -41,6 +41,7 @@ jobs:
           from bs4 import BeautifulSoup
           from urllib.parse import urlparse
           from urllib.request import Request, urlopen
+          from pathlib import Path
           source = os.environ['SOURCE']
           class Done(Exception): pass
           def log(*args): print(*args, flush=True)
@@ -116,17 +117,20 @@ jobs:
               if not href: raise p.PensionError('DC/IRP Excel URL missing')
               raw=main.download(href)
               log('MIRAE file bytes:',len(raw),'xlsx signature:',raw.startswith(b'PK'))
+              # Exact official, public workbook for reproducing parser errors offline.
+              if raw.startswith(b'PK'):
+                  Path('diagnostics/mirae-public-'+month+'.xlsx').write_bytes(raw)
               wb=load_workbook(io.BytesIO(raw),read_only=False,data_only=True,keep_links=False)
               try:
                   log('MIRAE sheets:',wb.sheetnames)
                   for ws in wb.worksheets[:12]:
                       log('MIRAE sheet:',ws.title,'dimensions:',ws.max_row,ws.max_column)
                       log(' merged cells:', ', '.join(str(x) for x in list(ws.merged_cells.ranges)[:60]))
-                      for i,r in enumerate(ws.iter_rows(max_row=min(ws.max_row or 100,100),max_col=min(ws.max_column or 60,60)),1):
+                      for i,r in enumerate(ws.iter_rows(max_row=min(ws.max_row or 350,350),max_col=min(ws.max_column or 100,100)),1):
                           vals=[f'{cell.coordinate}={clipped(cell.value,80)} [{clipped(cell.number_format,30)}]' for cell in r if cell.value is not None]
                           s=' '.join(vals)
-                          if i<=8 or re.search(r'적용기간|적용 기간|제공기관|금리|상품종류|상품유형|만기',s):
-                              log(' row',i,clipped(s,900))
+                          if i<=40 or re.search(r'적용기간|적용 기간|제공기관|금리|상품종류|상품유형|만기',s):
+                              log(' row',i,clipped(s,2400))
               finally: wb.close()
               rows=p.parse_mirae_xlsx(raw,month,href)
               log('MIRAE parsed rows:',len(rows))

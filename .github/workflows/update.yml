@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       sources:
-        description: "Source IDs (comma separated), blank = all"
+        description: "Source IDs (comma separated), blank = all; publish-only = use saved rates"
         required: false
         default: ""
         type: string
@@ -27,15 +27,18 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - name: Install Chromium for CU and DC public disclosures
+        if: ${{ inputs.sources != 'publish-only' }}
         continue-on-error: true
         run: python -m playwright install --with-deps chromium
       - run: python -m unittest discover -s tests -v
       - name: Collect public rates
+        if: ${{ inputs.sources != 'publish-only' }}
         env:
           FSS_API_KEY: ${{ secrets.FSS_API_KEY }}
           RATEPICK_SOURCES: ${{ inputs.sources }}
         run: python collect_rates.py
       - name: Keep latest successful source data
+        if: ${{ inputs.sources != 'publish-only' }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
