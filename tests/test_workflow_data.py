@@ -23,7 +23,7 @@ class CollectorTest(unittest.TestCase):
             dest=Path(d)/'rates.json'
             old={'sources':{'woori':{'rows':[{'id':'old','rate':3.5}],'last_success':'old-date'}}}
             dest.write_text(json.dumps(old),encoding='utf-8')
-            with patch.object(c,'OUTPUT',dest), patch.dict('os.environ',{'FSS_API_KEY':''}), patch.object(c,'download',side_effect=OSError('offline')), patch('pension.browser_html',side_effect=OSError('offline')), patch.object(c,'fetch_mg',side_effect=OSError('offline')), patch.object(c,'get_cu_rows',side_effect=OSError('offline')):
+            with patch.object(c,'OUTPUT',dest), patch.dict('os.environ',{'FSS_API_KEY':''}), patch.object(c,'download',side_effect=OSError('offline')), patch('pension.browser_html',side_effect=OSError('offline')), patch.object(c,'fetch_mg',side_effect=OSError('offline')), patch.object(c,'inspect_public_map',side_effect=OSError('offline')), patch.object(c,'fetch_nh',side_effect=OSError('offline')), patch.object(c,'fetch_post',side_effect=OSError('offline')), patch.object(c,'fetch_suhyup',side_effect=OSError('offline')), patch.object(c,'get_cu_rows',side_effect=OSError('offline')):
                 result=c.collect()
             self.assertEqual(result['sources']['fss-bank-deposit']['status'],'needs_key')
             self.assertEqual(result['sources']['woori']['status'],'error')
@@ -33,7 +33,7 @@ class CollectorTest(unittest.TestCase):
     def test_no_secret_in_error(self):
         with tempfile.TemporaryDirectory() as d:
             dest=Path(d)/'rates.json'
-            with patch.object(c,'OUTPUT',dest), patch.dict('os.environ',{'FSS_API_KEY':'DUMMY_SECRET'}), patch.object(c,'fetch_group',side_effect=RuntimeError('DUMMY_SECRET')), patch.object(c,'download',side_effect=OSError('offline')), patch('pension.browser_html',side_effect=OSError('offline')), patch.object(c,'fetch_mg',side_effect=OSError('offline')), patch.object(c,'get_cu_rows',side_effect=OSError('offline')):
+            with patch.object(c,'OUTPUT',dest), patch.dict('os.environ',{'FSS_API_KEY':'DUMMY_SECRET'}), patch.object(c,'fetch_group',side_effect=RuntimeError('DUMMY_SECRET')), patch.object(c,'download',side_effect=OSError('offline')), patch('pension.browser_html',side_effect=OSError('offline')), patch.object(c,'fetch_mg',side_effect=OSError('offline')), patch.object(c,'inspect_public_map',side_effect=OSError('offline')), patch.object(c,'fetch_nh',side_effect=OSError('offline')), patch.object(c,'fetch_post',side_effect=OSError('offline')), patch.object(c,'fetch_suhyup',side_effect=OSError('offline')), patch.object(c,'get_cu_rows',side_effect=OSError('offline')):
                 result=c.collect()
             self.assertEqual(result['sources']['fss-bank-deposit']['status'],'error')
             self.assertNotIn('DUMMY_SECRET',dest.read_text(encoding='utf-8'))
