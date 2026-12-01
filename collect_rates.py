@@ -10,6 +10,8 @@ from bs4 import BeautifulSoup
 from fss import fetch_group
 from pension import fetch_html_rates, parse_dc_html, parse_mirae_xlsx, PensionError, KIS, SAMSUNG
 from cooperative import fetch_mg, get_cu_rows, SourceError, MG_REPO, CU_URLS
+from regional_rates import fetch_nh, fetch_post, fetch_suhyup, NH, SUHYUP, FOREST, POST
+from mg_direct import inspect_public_map
 
 ROOT=Path(__file__).resolve().parent
 OUTPUT=ROOT/'site/data/rates.json'
@@ -25,7 +27,8 @@ SOURCES={
  'mg':('MG새마을금고','https://www.kfcc.co.kr/map/main.do'),
  'cu-deposit':('신협 예금',CU_URLS['deposit']),
  'cu-saving':('신협 적금',CU_URLS['saving']),
- 'other':('농·축협 / 수협 / 산림조합 / 우체국','https://www.nonghyup.com/')}
+ 'nh':('농·축협 (등록 조합)',NH), 'suhyup':('수협 회원조합',SUHYUP),
+ 'forest':('산림조합',FOREST), 'post':('우체국 예·적금',POST)}
 
 def now():return datetime.now(KST).isoformat(timespec='seconds')
 def clean(s):return re.sub(r'\s+',' ',str(s or '')).strip()
@@ -83,7 +86,7 @@ def parse_woori(content):
     return parse_dc_html(content,'woori',WOORI)
 
 def check_mirae(content):
-    """Detect the latest official DC/IRP proposal. Extraction awaits a real workbook test."""
+    """Detect the latest official DC/IRP proposal."""
     # The live diagnostic returned a mojibake title (e.g. ÅðÁ÷¿¬±Ý).
     # Korean legacy pages may lack a reliable charset declaration. Select the
     # decoder only when the actual expected Korean disclosure text is present.
@@ -100,19 +103,30 @@ def check_mirae(content):
     soup=BeautifulSoup(content,'html.parser'); candidates=[]
     for tr in soup.find_all('tr'):
         text=clean(tr.get_text(' ',strip=True))
-        m=re.search(r'\[(\d{4})년\s*(\d{1,2})월\].*상품제안서',text)
+        m=re.search(r'\[(\d{4})\s*년\s*(\d{1,2})\s*월\].*상품\s*제안서',text)
         if not m:continue
         y,mo=map(int,m.groups())
         if not 1<=mo<=12:continue
         href=None
         for a in tr.find_all('a'):
-            t=compact(a.get_text(' ',strip=True)).upper()
+            t=compact(a.get_text(' ',strip=True)+' '+str(a.get('title',''))).upper()
             if 'DCIRP' not in t.replace('/','').replace('·','') or '.XLSX' not in t:continue
             u=urljoin(MIRAE,a.get('href',''))
             if urlparse(u).hostname in ('securities.miraeasset.com','trading.securities.miraeasset.com') and 'attachmentId=' in u:href=u;break
         candidates.append((f'{y:04d}-{mo:02d}',href))
     if not candidates:raise PensionError('미래에셋 DC/IRP 상품제안서 목록 확인 실패')
     month=max(m for m,_ in candidates); href=next((u for m,u in candidates if m==month and u),None)
+    return month,href
+
+def mirae_notice():
+    # Both host names belong to the same official public bulletin.
+    candidates=[]; errors=[]
+    for url in (MIRAE,MIRAE.replace('https://securities.','https://trading.securities.')):
+        try:candidates.append(check_mirae(download(url)))
+        except Exception as e:errors.append(type(e).__name__)
+    if not candidates:raise PensionError('미래에셋 공식 목록 확인 실패 · '+', '.join(dict.fromkeys(errors)))
+    month=max(m for m,_ in candidates)
+    href=next((u for m,u in candidates if m==month and u),None)
     return month,href
 
 def read_state():
@@ -122,11 +136,15 @@ def read_state():
 def collect():
     state=read_state(); sources=state['sources'];
     if 'cu' in sources and not sources['cu'].get('rows'): sources.pop('cu')
+    if 'other' in sources and not sources['other'].get('rows'): sources.pop('other')
+    requested={x.strip() for x in os.environ.get('RATEPICK_SOURCES','').split(',') if x.strip()}
+    if requested-{'all'}-SOURCES.keys():raise ValueError('RATEPICK_SOURCES에 등록되지 않은 기관 ID가 있습니다')
     key=os.environ.get('FSS_API_KEY','').strip(); stamp=now()
     for sid,(name,url) in SOURCES.items():
+        if requested and 'all' not in requested and sid not in requested:continue
         s=sources.setdefault(sid,{'rows':[],'last_success':None});s.update(name=name,url=url,attempt_at=stamp)
         try:
-            message=None
+            message=None; status='ok'
             if sid.startswith('fss-'):
                 if not key:s.update(status='needs_key',message='FSS_API_KEY 등록 필요');continue
                 _,sector,kind=sid.split('-');rows=fetch_group(kind,sector,key)
@@ -139,12 +157,28 @@ def collect():
                 cutoff=(datetime.now(KST).date()-timedelta(days=100)).isoformat()
                 rows += [r for r in s.get('rows',[]) if r.get('valid_to','')>=cutoff and (r.get('valid_from'),r.get('valid_to')) not in periods]
             elif sid=='mg':
-                rows,message=fetch_mg()
-                s['data_url']=MG_REPO
+                try:
+                    rows,message=fetch_mg()
+                    s['data_url']=MG_REPO
+                except Exception as archive_error:
+                    reason=str(archive_error) if isinstance(archive_error,SourceError) else type(archive_error).__name__
+                    try:
+                        rows,message=inspect_public_map()
+                        status='partial';s.pop('data_url',None)
+                    except Exception as direct_error:
+                        detail=str(direct_error) if isinstance(direct_error,SourceError) else type(direct_error).__name__
+                        raise SourceError('외부 원본: '+reason+' / 공식 지도: '+detail) from direct_error
+            elif sid=='nh':
+                rows,message=fetch_nh(download);status='partial'
+            elif sid=='suhyup':
+                rows,message=fetch_suhyup(download);status='partial'
+            elif sid=='post':
+                rows,message=fetch_post(download)
+                status='partial' # registered public product groups, not all sale channels
             elif sid in ('cu-deposit','cu-saving'):
                 rows,message=get_cu_rows(sid.split('-')[1],12)
             elif sid=='mirae':
-                month,href=check_mirae(download(MIRAE));s.update(latest_notice=month,latest_file=href)
+                month,href=mirae_notice();s.update(latest_notice=month,latest_file=href)
                 if not href:raise PensionError('DC/IRP 엑셀 첨부파일 링크 확인 실패')
                 rows=parse_mirae_xlsx(download(href),month,href)
                 previous_same=[r for r in s.get('rows',[]) if str(r.get('valid_from',''))[:7]==month]
@@ -153,16 +187,20 @@ def collect():
                 periods={(r['valid_from'],r['valid_to']) for r in rows}
                 cutoff=(datetime.now(KST).date()-timedelta(days=100)).isoformat()
                 rows += [r for r in s.get('rows',[]) if r.get('valid_to','')>=cutoff and (r.get('valid_from'),r.get('valid_to')) not in periods]
-                message=f'{len(rows)}개 금리 옵션 · 최신 공시월 {month} · 명시된 고정 만기만 수집'
+                today=datetime.now(KST).date().isoformat()
+                active=sum(1 for r in rows if r['valid_from']<=today<=r['valid_to'])
+                status='ok' if active else 'snapshot'
+                message=f'{len(rows)}개 금리 옵션 · 최신 공시월 {month} · 현재 적용 {active}개 · 명시된 고정 만기만 수집'
+                if not active:message+=' · 현재 적용분 없음(종료/예정 필터 확인)' 
             else:
-                s.update(status='pending',message='자동 수집 미연동 · 공식 공시 링크 이용');continue
-            s.update(rows=rows,status='ok',message=message or f'{len(rows)}개 금리 옵션 수집',last_success=stamp)
+                s.update(status='pending',message='공식 조합 안내 확인 · 개별 금리/기준일 자동 수집 경로 미확인');continue
+            s.update(rows=rows,status=status,message=message or f'{len(rows)}개 금리 옵션 수집',last_success=stamp)
         except Exception as ex:
             # Never print exception contents containing a secret-bearing API URL.
             detail=''
-            if sid in ('mg','cu-deposit','cu-saving') and isinstance(ex,SourceError):
+            if sid in ('mg','cu-deposit','cu-saving','nh','post') and isinstance(ex,SourceError):
                 detail=str(ex)
-            elif sid in ('mg','cu-deposit','cu-saving'):
+            elif sid in ('mg','cu-deposit','cu-saving','nh','post'):
                 detail='공개자료 접속/형식 확인 필요'
             if sid in ('woori','kis','samsung','mirae') and isinstance(ex,PensionError):
                 detail=str(ex)[:250]
