@@ -246,7 +246,7 @@ def fetch_html_rates(sid,download):
             incoming=parse_dc_html(download(url),sid,url)
             existing={(r['valid_from'],r['valid_to']) for r in candidates}
             candidates.extend(r for r in incoming if (r['valid_from'],r['valid_to']) not in existing)
-        except Exception as e:errors.append(str(e) if isinstance(e,PensionError) else type(e).__name__)
+        except Exception as e:errors.append(str(e) if isinstance(e,PensionError) else (f'{type(e).__name__} {e.code}' if getattr(e,'code',None) else type(e).__name__))
     if not candidates:
         for url in urls:
             try:
@@ -296,7 +296,7 @@ def mirae_header(v):
     return compact(unicodedata.normalize('NFKC',raw)).upper()
 
 
-MIRAE_NAME={'제공기관','상품제공기관','상품제공기관명','제공기관명','금융기관','금융기관명','상품명','상품명칭','기관명','발행기관','발행사','운용기관','운용사'}
+MIRAE_NAME={'상품제공회사','제공회사','제공금융기관','금융회사','금융회사명','은행명','제공기관(상품명)','제공기관','상품제공기관','상품제공기관명','제공기관명','금융기관','금융기관명','상품명','상품명칭','기관명','발행기관','발행사','운용기관','운용사'}
 MIRAE_TYPE={'상품종류','상품유형','상품구분','상품종류별','원리금보장상품종류','종류'}
 MIRAE_GRADE={'제공기관신용등급','상품제공기관신용등급','신용등급','발행기관신용등급','신용평가등급'}
 MIRAE_PROTECT={'예금자보호여부','예금자보호','보호여부','예금자보호대상여부'}
@@ -307,6 +307,7 @@ def excel_term(cell):
     if value is None or isinstance(value,bool):return None
     h=mirae_header(value)
     h=re.sub(r'^(?:만기|기간|가입기간)[:：]','',h)
+    h=re.sub(r'(?:만기|물)$','',h)
     h=re.sub(r'[（(](?:금리|세전|연|%)?[)）]$','',h)
     n=term_months(h)
     if n:return n
@@ -347,14 +348,23 @@ def mirae_layout(cells,header,i):
     # Never look for numbers in data rows as a proxy for maturity labels.
     current=header[i]
     termcols={j:n for j,c in enumerate(cells[i]) if (n:=excel_term(c))}
+    # Some sheets put maturities on the first header line and provider/rate
+    # labels on the following line. Reuse only explicit maturity labels and
+    # only when this row is itself an identifiable header, never a data row.
+    actual=[mirae_header(c.value) for c in cells[i] if c.value is not None]
+    if len(termcols)<2 and any(h in MIRAE_NAME or mirae_rate_header(h) for h in actual):
+        for k in range(i-1,max(-1,i-4),-1):
+            previous={j:n for j,c in enumerate(cells[k]) if (n:=excel_term(c))}
+            if len(previous)>=2:
+                termcols=previous;break
     def find(aliases):
-        for k in range(i,max(-1,i-3),-1):
+        for k in range(i,max(-1,i-4),-1):
             h=header_index(header[k],aliases)
             if h is not None:return h
         # Some unmerged headers split a label over rows in the same column.
         for j in range(len(current)):
             parts=[]
-            for k in range(max(0,i-2),i+1):
+            for k in range(max(0,i-3),i+1):
                 v=header[k][j]
                 if v and (not parts or v!=parts[-1]):parts.append(v)
             if any(''.join(parts[k:]) in aliases for k in range(len(parts))):return j

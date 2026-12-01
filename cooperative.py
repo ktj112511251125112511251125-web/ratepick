@@ -89,10 +89,12 @@ def parse_mg_detail(doc, today=None, diagnostics=None):
             diagnostics['invalid_dates'] = diagnostics.get('invalid_dates',0)+1
             continue
         diagnostics.setdefault('dates',set()).add(disclosed.isoformat())
-        if not 0 <= (today-disclosed).days <= 31:
-            diagnostics['outdated'] = diagnostics.get('outdated',0)+1
+        if disclosed>today:
+            diagnostics['future_dates'] = diagnostics.get('future_dates',0)+1
             continue
-        diagnostics['fresh_groups'] = diagnostics.get('fresh_groups',0)+1
+        if (today-disclosed).days>31:
+            diagnostics['outdated'] = diagnostics.get('outdated',0)+1
+        diagnostics['valid_groups'] = diagnostics.get('valid_groups',0)+1
         for product in group['products']:
             if not isinstance(product,dict): continue
             title = clean(product.get('title'))
@@ -155,14 +157,14 @@ def read_mg_archive(raw, today=None):
     dates=sorted(diag.get('dates',set()))
     dates_text=(dates[0]+'~'+dates[-1]) if dates else '없음'
     detail=(f'파일 {files}개 · 구조 오류 {rejected}개 · 기준일 {dates_text} · '
-            f'날짜미확인 {diag.get("invalid_dates",0)}표 · 31일범위밖 {diag.get("outdated",0)}표 · '
-            f'유효기간 {diag.get("fresh_groups",0)}표')
+            f'날짜미확인 {diag.get("invalid_dates",0)}표 · 31일 경과 {diag.get("outdated",0)}표(보존) · 미래 기준일 {diag.get("future_dates",0)}표 · '
+            f'기준일 확인 {diag.get("valid_groups",0)}표')
     print('MG diagnostics:',detail)
     if files<1:
         raise SourceError('MG 제공 원본에 개별 금고 금리 파일 없음 · 외부 데이터 원본 확인 필요 · '+detail)
     if not rows:
         raise SourceError('MG 유효 금리 없음 · '+detail)
-    return list(rows.values()),f'MG 원본 {files}개 금고 파일 중 유효 자료 {fresh}개 · 미수록/오류 {files-fresh}개 · 기본금리만 · 기준일 31일 이내 · 공개 GitHub 자료'
+    return list(rows.values()),f'MG 원본 {files}개 금고 파일 중 유효 자료 {fresh}개 · 미수록/오류 {files-fresh}개 · 기본금리만 · 실제 공시 기준일 표시(31일 경과 자료도 보존) · 공개 GitHub 자료'
 
 def fetch_mg():
     req=Request(MG_ARCHIVE,headers={'User-Agent':'RATEPICK/1.7 public-disclosure reader','Accept':'application/octet-stream'})

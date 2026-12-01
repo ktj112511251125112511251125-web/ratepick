@@ -133,6 +133,55 @@ def read_state():
     if OUTPUT.exists():return json.loads(OUTPUT.read_text(encoding='utf-8'))
     return {'sources':{},'updated_at':None}
 
+def merge_dc_periods(incoming, previous, today):
+    """Retain recent history and the last observed effective period, regardless of age.
+
+    An upcoming proposal must never make the last available comparison vanish.
+    Replacing a period with its newly validated table is intentional.
+    """
+    if not incoming:raise PensionError('공시 금리표 없음 · 기존 자료 유지')
+    seen={(r['valid_from'],r['valid_to']) for r in incoming}
+    old=[r for r in previous if r.get('valid_from') and r.get('valid_to')]
+    cutoff=(today-timedelta(days=100)).isoformat()
+    day=today.isoformat()
+    effective=[r for r in incoming+old if r['valid_from']<=day]
+    last=max(((r['valid_to'],r['valid_from']) for r in effective),default=None)
+    kept=[dict(r,retained_previous=True) for r in old
+          if (r['valid_from'],r['valid_to']) not in seen
+          and (r['valid_to']>=cutoff or (r['valid_to'],r['valid_from'])==last)]
+    return incoming+kept
+
+
+def disclosure_key(row):
+    """Comparable month/day without pretending a month-only source states a day."""
+    raw=str(row.get('month') or '')
+    m=re.fullmatch(r'(20\d{2})[-./]?(\d{2})(?:[-./]?(\d{2}))?',raw)
+    if not m:return ''
+    y,mo,d=m.groups()
+    try:date(int(y),int(mo),int(d or 1))
+    except ValueError:return ''
+    return y+'-'+mo+'-'+(d or '00')
+
+
+def merge_regional_snapshots(incoming, previous):
+    """Partial collectors must not delete other branches or replace newer disclosures with older ones."""
+    def scope(r):return (compact(r.get('branch') or r.get('bank')),r.get('kind'))
+    new={};old={}
+    for r in incoming:new.setdefault(scope(r),[]).append(r)
+    for r in previous:old.setdefault(scope(r),[]).append(r)
+    rows=[];retained=0
+    for group,rs in new.items():
+        prior=old.pop(group,[])
+        old_date=max((disclosure_key(r) for r in prior),default='')
+        new_date=max((disclosure_key(r) for r in rs),default='')
+        if prior and old_date and (not new_date or new_date<old_date):
+            rows.extend(dict(r,retained_previous=True) for r in prior);retained+=len(prior)
+        else:rows.extend(rs)
+    for rs in old.values():
+        rows.extend(dict(r,retained_previous=True) for r in rs);retained+=len(rs)
+    return rows,retained
+
+
 def collect():
     state=read_state(); sources=state['sources'];
     if 'cu' in sources and not sources['cu'].get('rows'): sources.pop('cu')
@@ -144,7 +193,7 @@ def collect():
         if requested and 'all' not in requested and sid not in requested:continue
         s=sources.setdefault(sid,{'rows':[],'last_success':None});s.update(name=name,url=url,attempt_at=stamp)
         try:
-            message=None; status='ok'
+            message=None; status='ok'; month=None
             if sid.startswith('fss-'):
                 if not key:s.update(status='needs_key',message='FSS_API_KEY 등록 필요');continue
                 _,sector,kind=sid.split('-');rows=fetch_group(kind,sector,key)
@@ -152,10 +201,7 @@ def collect():
                 if not rows:raise ValueError('공시 상품 없음')
             elif sid in ('woori','kis','samsung'):
                 rows=fetch_html_rates(sid,download)
-                # Preserve previous published periods so an upcoming rate is not mistaken for today's rate.
-                periods={(r['valid_from'],r['valid_to']) for r in rows}
-                cutoff=(datetime.now(KST).date()-timedelta(days=100)).isoformat()
-                rows += [r for r in s.get('rows',[]) if r.get('valid_to','')>=cutoff and (r.get('valid_from'),r.get('valid_to')) not in periods]
+                rows=merge_dc_periods(rows,s.get('rows',[]),datetime.now(KST).date())
             elif sid=='mg':
                 try:
                     rows,message=fetch_mg()
@@ -184,16 +230,26 @@ def collect():
                 previous_same=[r for r in s.get('rows',[]) if str(r.get('valid_from',''))[:7]==month]
                 if previous_same and len(rows)<len(previous_same):
                     raise PensionError('같은 공시월의 수집 건수가 감소하여 기존 자료 유지 · 원문 검증 필요')
-                periods={(r['valid_from'],r['valid_to']) for r in rows}
-                cutoff=(datetime.now(KST).date()-timedelta(days=100)).isoformat()
-                rows += [r for r in s.get('rows',[]) if r.get('valid_to','')>=cutoff and (r.get('valid_from'),r.get('valid_to')) not in periods]
-                today=datetime.now(KST).date().isoformat()
-                active=sum(1 for r in rows if r['valid_from']<=today<=r['valid_to'])
-                status='ok' if active else 'snapshot'
-                message=f'{len(rows)}개 금리 옵션 · 최신 공시월 {month} · 현재 적용 {active}개 · 명시된 고정 만기만 수집'
-                if not active:message+=' · 현재 적용분 없음(종료/예정 필터 확인)' 
+                rows=merge_dc_periods(rows,s.get('rows',[]),datetime.now(KST).date())
+                message=f'{len(rows)}개 금리 옵션 · 최근 확인 공시월 {month} · 명시된 고정 만기만 수집' 
             else:
                 s.update(status='pending',message='공식 조합 안내 확인 · 개별 금리/기준일 자동 수집 경로 미확인');continue
+            if not rows:raise SourceError('수집 금리 없음 · 기존 자료 유지')
+            if sid in ('mg','nh','suhyup','post'):
+                rows,retained=merge_regional_snapshots(rows,s.get('rows',[]))
+                if retained:
+                    status='partial'
+                    message=(message or '공시 수집')+f' · 미갱신/이전 공시 {retained}개 유지'
+            if sid.startswith('fss-'):
+                old_date=max((disclosure_key(r) for r in s.get('rows',[])),default='')
+                new_date=max((disclosure_key(r) for r in rows),default='')
+                if old_date and new_date and new_date<old_date:raise SourceError('이전 공시만 반환되어 최신 저장 자료 유지')
+            if sid in ('woori','kis','samsung','mirae'):
+                today=datetime.now(KST).date().isoformat()
+                active=sum(1 for r in rows if r['valid_from']<=today<=r['valid_to'])
+                if not active:status='snapshot'
+                message=(message or f'{len(rows)}개 금리 옵션 수집')+f' · 현재 적용기간 내 {active}개'
+                if not active:message+=' · 최근 확인 공시 표시(실제 가입금리 확인)'
             s.update(rows=rows,status=status,message=message or f'{len(rows)}개 금리 옵션 수집',last_success=stamp)
         except Exception as ex:
             # Never print exception contents containing a secret-bearing API URL.
@@ -208,7 +264,17 @@ def collect():
                 # Only expose parser-authored diagnostics; never log a request URL or secret.
                 safe={'Invalid table span':'표 병합 속성 오류','Overlapping table span':'표 병합 위치 중복','Response size limit':'응답 크기 제한','금리 적용기간 확인 실패':'금리 적용기간 확인 실패','금리 적용기간 역전':'금리 적용기간 역전','DC 헤더/상품 행을 찾지 못함':'DC 헤더/상품 행을 찾지 못함'}
                 detail=safe.get(str(ex),'공시 표 구조 또는 날짜 형식 확인 필요')
-            s.update(status='error',message=f'조회/해석 실패 ({type(ex).__name__})'+(f' · {detail}' if detail else '')+' · 마지막 정상 자료 유지')
+            status='error'
+            prefix='조회/해석 실패'
+            if sid=='mirae':
+                today=datetime.now(KST).date().isoformat()
+                # The website may publish a new monthly proposal several days
+                # into the month. Only label an old notice if it was confirmed
+                # by THIS run, not merely cached metadata from an earlier run.
+                if isinstance(month,str) and month<today[:7] and s.get('latest_notice')==month and s.get('rows') and all(r.get('valid_to','')<today for r in s['rows']):
+                    status='snapshot'
+                    prefix=f'{today[:7]} 공시 미확인 · {month} 자료 조회/해석 실패'
+            s.update(status=status,message=f'{prefix} ({type(ex).__name__})'+(f' · {detail}' if detail else '')+' · 저장된 최근 공시 유지')
             if detail:print(f'{sid}: {detail}')
         finally:print(f'{sid}: {s.get("status")} / {len(s.get("rows",[]))} rows')
     state['updated_at']=stamp

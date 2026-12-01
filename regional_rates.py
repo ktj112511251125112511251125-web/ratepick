@@ -12,7 +12,7 @@ from cooperative import KST, SourceError, clean, compact, rate, parse_date, mkro
 from pension import grid, term_months
 
 POST = 'https://epostbank.go.kr/CCUIII0000.do'
-NH = 'https://www.nonghyup.com/'
+NH = 'https://wmall.nonghyup.com/servlet/SFDPW0160R.view'
 SUHYUP = 'https://admin.suhyup-bank.com/ib20/mnu/PBM01291'
 SUHYUP_BRANCH = 'https://www.dhsuhyup.co.kr/default/menu03/menu03_cont01_01.php?sub=311'
 FOREST = 'https://member.nfcf.or.kr/forest/user.tdf?a=common.HtmlApp&c=6001&page=%2Fkor%2Fintro%2FFinance02.html'
@@ -31,7 +31,7 @@ def disclosure_dates(value, post=False):
     raw=clean(value)
     label=r'(?:조회\s*시간|조회\s*기준일|조회\s*일)' if post else LABEL
     dates=set()
-    for m in re.finditer(label+r'\s*[:：]?\s*('+DATE+r')',raw):
+    for m in re.finditer(label+r'\s*[:：]?\s*[(（]?\s*('+DATE+r')',raw):
         d=parse_date(m.group(1))
         if d:dates.add(d)
     if not post:
@@ -85,7 +85,11 @@ def dedup(rows):
     unique={}; conflicts=set()
     for r in rows:
         key=(r['bank'],r['name'],r['kind'],r['term'],r.get('compound'))
-        if key in unique and (unique[key]['base'],unique[key]['max'])!=(r['base'],r['max']):conflicts.add(key)
+        old=unique.get(key)
+        if old and str(r.get('month',''))<str(old.get('month','')):continue
+        if old and str(r.get('month',''))>str(old.get('month','')):
+            conflicts.discard(key);unique[key]=r;continue
+        if old and (old['base'],old['max'])!=(r['base'],r['max']):conflicts.add(key)
         else:unique[key]=r
     return [r for key,r in unique.items() if key not in conflicts]
 
@@ -97,7 +101,7 @@ def parse_nh(content,bank,region,url,today=None):
     all_dates=disclosure_dates(soup.get_text(' ',strip=True));out=[]
     for table in soup.find_all('table'):
         d=section_date(table,all_dates)
-        if not d or not 0<=(today-d).days<=90:continue
+        if not d or d>today:continue
         try:rows=grid(table)
         except ValueError:continue
         # Named annual-rate column(s) must be present. Never use loan, early withdrawal, or maturity-after columns.
@@ -122,7 +126,7 @@ def parse_nh(content,bank,region,url,today=None):
                         notes='조합별 공식 수신금리표 · 공시 기간: '+clean(rr[j+1])+' · 판매/우대/이자방식은 조합에 확인',join='조합별 가입조건 확인'))
             break
     out=dedup(out)
-    if not out:raise SourceError('조합 수신금리표/기준일(90일 이내) 확인 실패')
+    if not out:raise SourceError('조합 수신금리표/기준일 확인 실패')
     return out
 
 
@@ -144,8 +148,10 @@ def parse_post(content,url=POST,today=None):
     today=today or datetime.now(KST).date()
     soup=BeautifulSoup(content,'html.parser')
     for tag in soup(['script','style','noscript']):tag.decompose()
-    if disclosure_dates(soup.get_text(' ',strip=True),post=True)!={today}:
-        raise SourceError('우체국 조회일/조회시간이 오늘인지 확인 실패')
+    dates=disclosure_dates(soup.get_text(' ',strip=True),post=True)
+    if len(dates)!=1 or next(iter(dates))>today:
+        raise SourceError('우체국 조회일/조회시간 확인 실패')
+    disclosed=next(iter(dates))
     out=[]
     for table in soup.find_all('table'):
         info=post_product(table)
@@ -166,11 +172,11 @@ def parse_post(content,url=POST,today=None):
                 n=explicit_term(rr[term]);b=positive(rr[base]);
                 if not n or not b:continue
                 out.append(mkrow(sector='other',bank='우체국',name=name,kind=kind,term=n,base=b,maximum=None,
-                    source_url=url,source_id='post',disclosed=today.isoformat(),branch='우체국',compound=None,saving_type=st,
+                    source_url=url,source_id='post',disclosed=disclosed.isoformat(),branch='우체국',compound=None,saving_type=st,
                     notes='공식 기본이율 · 공시 기간: '+clean(rr[term])+' · 별도 우대/인터넷 금리 합산하지 않음 · 가입조건/적립방식 확인',join='공시 원문 확인'))
             break
     out=dedup(out)
-    if not out:raise SourceError('우체국 오늘자 예·적금 기본금리표 확인 실패')
+    if not out:raise SourceError('우체국 공개 예·적금 기본금리표 확인 실패')
     return out
 
 
@@ -186,8 +192,9 @@ def fetch_nh(download):
 
 def fetch_post(download):
     rows=[];errors=[]
-    try:rows.extend(parse_post(download(POST)))
-    except Exception as e:errors.append(str(e) if isinstance(e,SourceError) else type(e).__name__)
+    for url in (POST, POST.replace('https://','https://www.')):
+        try:rows.extend(parse_post(download(url),url));break
+        except Exception as e:errors.append(str(e) if isinstance(e,SourceError) else f'{type(e).__name__} {getattr(e,"code","")}')
     if not {r['kind'] for r in rows}=={'deposit','saving'}:
         try:
             from playwright.sync_api import sync_playwright
@@ -195,7 +202,14 @@ def fetch_post(download):
                 browser=pw.chromium.launch(headless=True)
                 try:
                     page=browser.new_page(locale='ko-KR',timezone_id='Asia/Seoul')
-                    page.goto(POST,wait_until='domcontentloaded',timeout=25000)
+                    for url in (POST, POST.replace('https://','https://www.')):
+                        try:
+                            page.goto(url,wait_until='domcontentloaded',timeout=25000)
+                            if urlparse(page.url).hostname not in ('epostbank.go.kr','www.epostbank.go.kr'):continue
+                            try:rows.extend(parse_post(page.content(),page.url))
+                            except SourceError:pass
+                            break
+                        except Exception as e:errors.append(type(e).__name__)
                     for group in ('목돈굴리기상품','묵돈마련상품','목돈마련상품'):
                         try:
                             loc=page.locator('select').filter(has=page.locator('option',has_text=re.compile('^'+group+'$')))
@@ -218,7 +232,7 @@ def fetch_post(download):
     rows=dedup(rows)
     if not rows:raise SourceError('우체국 공식 금리표 확인 실패 · '+', '.join(dict.fromkeys(errors)))
     kinds={r['kind'] for r in rows};desc='예금·적금' if len(kinds)==2 else '예금만' if 'deposit' in kinds else '적금만'
-    return rows,f'{desc} · 오늘 조회일 확인 · 명시 만기/기본금리만 · 전체 상품 미보장'
+    return rows,f'{desc} · 원문 조회일 확인(이전 공시 포함) · 명시 만기/기본금리만 · 전체 상품 미보장'
 
 
 def parse_suhyup(content,url=SUHYUP_BRANCH,today=None):
@@ -242,14 +256,14 @@ def parse_suhyup(content,url=SUHYUP_BRANCH,today=None):
                 if len(rr)<=max(prod,term,base,day):continue
                 if any(x in compact(' '.join(rr)) for x in ('변동금리','금리연동','중도해지','만기후','대출')):continue
                 cat=get_category(rr[prod]);n=explicit_term(rr[term]);b=positive(rr[base]);d=parse_date(rr[day])
-                if not cat or not n or not b or not d or not 0<=(today-d).days<=90:continue
+                if not cat or not n or not b or not d or d>today:continue
                 kind,st=cat
                 out.append(mkrow(sector='other',bank='동해시수협',name=clean(rr[prod]),kind=kind,term=n,base=b,maximum=None,
                     source_url=url,source_id='suhyup',disclosed=d.isoformat(),region='강원 동해',branch='동해시수협',compound=None,saving_type=st,
                     notes='회원조합 공개 금리표 · '+clean(rr[term])+' · 우대/가입조건 원문 확인',join='조합별 가입조건 확인'))
             break
     out=dedup(out)
-    if not out:raise SourceError('동해시수협 공시 만기/금리/기준일(90일 이내) 확인 실패')
+    if not out:raise SourceError('동해시수협 공시 만기/금리/기준일 확인 실패')
     return out
 
 
