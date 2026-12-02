@@ -165,7 +165,7 @@ def main():
     if key: serialized=serialized.replace(key,'[REDACTED]')
     path=Path('pension-api-diagnostic/report.json'); path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text(serialized+'\n',encoding='utf-8')
-    lines=['# FSS pension API check','',f"Outcome: {report['outcome']}",'',
+    lines=['# FSS pension API check','',f"Credential name: {source}",f"Outcome: {report['outcome']}",'',
            '| Month | Area | Product type | Code | Rows | Status |','|---|---|---|---|---|---|']
     for a in report['attempts']:
         lines.append(f"| {a['reportDate']} | {a['areaCode']} | {a['productType'] or 'all (omitted)'} | {a.get('code','-')} | {a.get('received_count','-')} | {a['status']} |")
