@@ -1,6 +1,7 @@
 """Navigation contract: separate DC, IRP and DB routes."""
 import unittest
 from pathlib import Path
+from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
 ROOT=Path(__file__).resolve().parents[1]/'site'
 class SeparateMenus(unittest.TestCase):
@@ -17,5 +18,11 @@ class SeparateMenus(unittest.TestCase):
         self.assertTrue(nav.select_one('a[href="./index.html?view=dc"]'))
         for k in ('irp','db','annuity','mortgage','jeonse','credit'):
             self.assertTrue(nav.select_one(f'a[data-view="{k}"][href="?view={k}"]'))
-        self.assertTrue(doc.select_one('script[src="./products.js"]'))
+        # A cache-busting query is valid. Verify the actual local script path,
+        # not its full URL, and require the referenced file to exist.
+        scripts = [urlsplit(tag['src']) for tag in doc.select('script[src]')]
+        matches = [u for u in scripts if not u.scheme and not u.netloc
+                   and u.path == './products.js' and not u.fragment]
+        self.assertEqual(len(matches), 1)
+        self.assertTrue((ROOT / matches[0].path).is_file())
 if __name__=='__main__':unittest.main()
