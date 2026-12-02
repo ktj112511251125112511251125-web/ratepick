@@ -41,7 +41,9 @@ class V26Tests(unittest.TestCase):
     def test_post_real_browser_parser(self):
         content,url=fixture('post')
         page=Mock();page.url=url;page.goto.return_value.status=200;page.content.return_value=content
-        rows=_post_browser_rows(page,url)
+        with patch('regional_rates.datetime') as clock:
+            clock.now.return_value.date.return_value=TODAY
+            rows=_post_browser_rows(page,url)
         self.assertEqual(len(rows),27);page.goto.assert_called_once()
     def test_post_browser_denied(self):
         page=Mock();page.goto.return_value.status=400
@@ -56,7 +58,9 @@ class V26Tests(unittest.TestCase):
         def downloader(u):
             if u==url:return content
             raise OSError('offline')
-        rows,message=fetch_nh(downloader)
+        with patch('regional_rates.datetime') as clock:
+            clock.now.return_value.date.return_value=TODAY
+            rows,message=fetch_nh(downloader)
         self.assertEqual(len(rows),15);self.assertIn('4개 조합 중 1개 조회',message)
     def test_post_missing_date_is_not_guessed(self):
         content,url=fixture('post')
