@@ -1,0 +1,26 @@
+name: RATEPICK - Check annuity fields
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compare raw API fields and stored data
+        env:
+          FSS_PENSION_API_KEY: ${{ secrets.FSS_PENSION_API_KEY }}
+        run: python probe_annuity_fields.py
+      - name: Save field coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ratepick-annuity-fields
+          path: annuity-field-diagnostic/report.json
+          retention-days: 1
+          if-no-files-found: warn
