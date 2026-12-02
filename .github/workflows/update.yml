@@ -40,6 +40,7 @@ jobs:
         if: ${{ inputs.sources != 'publish-only' }}
         env:
           FSS_API_KEY: ${{ secrets.FSS_API_KEY }}
+          FSS_PENSION_API_KEY: ${{ secrets.FSS_PENSION_API_KEY }}
           RATEPICK_SOURCES: ${{ inputs.sources }}
           RATEPICK_PENSION_DISCLOSURE_URL: ${{ vars.RATEPICK_PENSION_DISCLOSURE_URL }}
         run: python collect_rates.py
