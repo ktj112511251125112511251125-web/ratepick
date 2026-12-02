@@ -166,7 +166,11 @@ def disclosure_key(row):
 
 def merge_regional_snapshots(incoming, previous):
     """Partial collectors must not delete other branches or replace newer disclosures with older ones."""
-    def scope(r):return (compact(r.get('branch') or r.get('bank')),r.get('kind'))
+    def scope(r):
+        key=(compact(r.get('branch') or r.get('bank')),r.get('kind'))
+        # A partial post-office query may only contain one product group.
+        if r.get('source_id')=='post':key+=(compact(r.get('name')), )
+        return key
     new={};old={}
     for r in incoming:new.setdefault(scope(r),[]).append(r)
     for r in previous:old.setdefault(scope(r),[]).append(r)
@@ -278,10 +282,10 @@ def collect():
             s.update(status=status,message=f'{prefix} ({type(ex).__name__})'+(f' · {detail}' if detail else '')+' · 저장된 최근 공시 유지')
             # A verified dated extract can bootstrap a never-collected source.
             # Do not report a successful live collection or replace any existing rows.
-            if not s.get('rows') and not s.get('last_success') and sid in ('mg','nh'):
+            if not s.get('rows') and not s.get('last_success') and sid in ('mg','nh','post'):
                 seed=seed_rows(sid,datetime.now(KST).date())
                 if seed:
-                    s.update(rows=seed,status='snapshot',message=s['message']+f' · 공식 공시 수동 발췌 {len(seed)}개(기준일 {seed[0]["month"]}, 자동수집 미성공, 일부 금고/조합만)')
+                    s.update(rows=seed,status='snapshot',message=s['message']+f' · 공식 공시 수동 발췌 {len(seed)}개(기준일 {seed[0]["month"]}, 자동수집 미성공, 일부 상품만)')
             elif s.get('rows') and all(r.get('manual_snapshot') for r in s['rows']):
                 s.update(status='snapshot',message=s['message']+' · 공식 공시 수동 발췌 유지(자동수집 미성공)')
             if detail:print(f'{sid}: {detail}')
