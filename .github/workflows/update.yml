@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -38,15 +40,22 @@ jobs:
           RATEPICK_SOURCES: ${{ inputs.sources }}
         run: python collect_rates.py
       - name: Keep latest successful source data
+        id: persist_rates
         if: ${{ inputs.sources != 'publish-only' }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add site/data/rates.json
-          if ! git diff --cached --quiet; then
-            git commit -m 'Update public rate data'
-            git push origin HEAD:main
-          fi
+          mkdir -p "$RUNNER_TEMP/ratepick-collected"
+          cp site/data/rates.json "$RUNNER_TEMP/ratepick-collected/rates.json"
+          python sync_rate_data.py
+      - name: Preserve collected data if saving fails
+        if: ${{ failure() && steps.persist_rates.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ratepick-unsaved-rates
+          path: ${{ runner.temp }}/ratepick-collected/rates.json
+          retention-days: 1
+          if-no-files-found: warn
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
