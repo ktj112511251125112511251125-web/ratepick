@@ -99,6 +99,11 @@ def normalize(feed, area, raw, today, *, year=None, quarter=None):
                        guarantee_status={'Y':'원금보장','N':'원금비보장'}.get(guarantees,'미확인'),
                        launch_date=txt(r.get('launchDate')),receive_method=txt(r.get('rcvMethod')),
                        fee_structure=txt(r.get('feeType')))
+            # Actual API responses include earnRate10 even when earnRate1 is absent.
+            # Only add an observed numeric value; never derive one from another period.
+            ten_year=numeric(r.get('earnRate10'))
+            if ten_year is not None:
+                row['return_10y']=ten_year
         else:
             period=month(r.get('reportDate'),today)
             declared=numeric(r.get('publishedInterestRate'),nonnegative=True)
