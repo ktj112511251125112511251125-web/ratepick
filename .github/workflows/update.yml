@@ -28,16 +28,20 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
+      - name: Run offline regression tests
+        run: python run_ci_tests.py
+      - name: Run LIVE asset calculation tests
+        run: node --test tests/live_v3_test.cjs
       - name: Install Chromium for CU and DC public disclosures
         if: ${{ inputs.sources != 'publish-only' }}
         continue-on-error: true
         run: python -m playwright install --with-deps chromium
-      - run: python -m unittest discover -s tests -v
       - name: Collect public rates
         if: ${{ inputs.sources != 'publish-only' }}
         env:
           FSS_API_KEY: ${{ secrets.FSS_API_KEY }}
           RATEPICK_SOURCES: ${{ inputs.sources }}
+          RATEPICK_PENSION_DISCLOSURE_URL: ${{ vars.RATEPICK_PENSION_DISCLOSURE_URL }}
         run: python collect_rates.py
       - name: Keep latest successful source data
         id: persist_rates
