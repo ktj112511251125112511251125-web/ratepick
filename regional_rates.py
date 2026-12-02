@@ -71,6 +71,10 @@ def get_category(value):
 
 
 def section_date(table, whole_dates):
+    # Real Gu-mi disclosure has its effective date INSIDE the first table row,
+    # and an unrelated 2022 tax notice elsewhere. Never let the tax date win.
+    own=disclosure_dates(table.get_text(' ',strip=True))
+    if own:return next(iter(own)) if len(own)==1 else None
     # The public table may have a bare text date immediately before the table.
     # Search only the preceding document section, excluding other tables.
     for node in table.previous_elements:
@@ -151,17 +155,37 @@ def post_product(table):
         heading=table.find_previous(['h2','h3','h4','h5','h6'])
         candidate=clean(heading.get_text(' ',strip=True)) if heading else ''
     h=compact(candidate)
-    if not h or len(h)>80 or any(x in h for x in ('입출금','통장','상품별금리안내','우대이율','금리연동','회전')):return None
+    if not h or len(h)>80 or any(x in h for x in ('입출금','통장','상품별금리안내','우대이율','금리연동','회전','퇴직연금','판매중단','신규가입중단')):return None
     if '적금' in h:return candidate,'saving','자유적립식' if '자유' in h else '정액적립식' if '정기적금' in h else ''
     if '정기예금' in h:return candidate,'deposit',''
     return None
+
+
+def post_grid(table):
+    try:return grid(table)
+    except ValueError:pass
+    # Stop before a clearly labelled non-contract-rate section. Never repair
+    # cell alignment or move a number to a different column by guessing.
+    copy=BeautifulSoup(str(table),'html.parser').find('table')
+    trs=[tr for tr in copy.find_all('tr') if tr.find_parent('table') is copy]
+    for i,tr in enumerate(trs):
+        cells=tr.find_all(['td','th'],recursive=False)
+        if cells and any(x in compact(cells[0].get_text(' ',strip=True)) for x in ('중도해지','만기후','참고사항')):
+            for tail in trs[i:]:tail.decompose()
+            try:return grid(copy)
+            except ValueError:return []
+    return []
 
 
 def parse_post(content,url=POST,today=None):
     today=today or datetime.now(KST).date()
     soup=BeautifulSoup(content,'html.parser')
     for tag in soup(['script','style','noscript']):tag.decompose()
-    dates=disclosure_dates(soup.get_text(' ',strip=True),post=True)
+    raw=soup.get_text(' ',strip=True)
+    # Prefer the rendered official query timestamp, not the search form's date
+    # picker or unrelated historical instructions. Never substitute today's date.
+    dates={parse_date(m.group(1)) for m in re.finditer(r'조회\s*시간\s*[:：]?\s*('+DATE+r')',raw)}-{None}
+    if not dates:dates=disclosure_dates(raw,post=True)
     if len(dates)!=1 or next(iter(dates))>today:
         raise SourceError('우체국 조회일/조회시간 확인 실패')
     disclosed=next(iter(dates))
@@ -170,8 +194,10 @@ def parse_post(content,url=POST,today=None):
         info=post_product(table)
         if not info:continue
         name,kind,st=info
-        try:rows=grid(table)
-        except ValueError:continue
+        # A legacy post-office table can contain a malformed merged cell in
+        # its early-withdrawal footer. Keep only an unambiguous valid prefix.
+        rows=post_grid(table)
+        if not rows:continue
         for i,head in enumerate(rows[:4]):
             h=[compact(x) for x in head]
             base=next((j for j,x in enumerate(h) if x in ('기본이율(%)','기본이율','기본금리(%)','기본금리')),None)
@@ -186,7 +212,7 @@ def parse_post(content,url=POST,today=None):
                 if not n or not b:continue
                 out.append(mkrow(sector='other',bank='우체국',name=name,kind=kind,term=n,base=b,maximum=None,
                     source_url=url,source_id='post',disclosed=disclosed.isoformat(),branch='우체국',compound=None,saving_type=st,
-                    notes='공식 기본이율 · 공시 기간: '+clean(rr[term])+' · 별도 우대/인터넷 금리 합산하지 않음 · 가입조건/적립방식 확인',join='공시 원문 확인'))
+                    notes='공식 기본이율 · 원문 조회일 '+disclosed.isoformat()+'(금리 시행일과 다를 수 있음) · 공시 기간: '+clean(rr[term])+' · 별도 우대/인터넷 금리 합산하지 않음 · 판매/가입조건/적립방식 확인',join='공시 원문 확인'))
             break
     out=dedup(out)
     if not out:raise SourceError('우체국 공개 예·적금 기본금리표 확인 실패')
@@ -203,59 +229,73 @@ def fetch_nh(download):
     return rows,f'등록 {len(NH_PAGES)}개 조합 중 {len(ok)}개 조회 · 전국 전체 아님 · '+', '.join(ok)+(f' · 실패: {" / ".join(failed)}' if failed else '')
 
 
+def _post_browser_rows(page, url, navigate=True):
+    """Use the SAME public Chromium access mode that returned HTTP 200 in diagnostics."""
+    if navigate:
+        response=page.goto(url,wait_until='domcontentloaded',timeout=15000)
+        if response and response.status>=400:raise SourceError('우체국 HTTP '+str(response.status))
+    if urlparse(page.url).scheme!='https' or urlparse(page.url).hostname not in ('epostbank.go.kr','www.epostbank.go.kr'):
+        raise SourceError('우체국 공식 페이지 확인 실패')
+    # On this site domcontentloaded can precede the rendered query timestamp
+    # and all 36 product tables. Allow the normal JS rendering to finish.
+    try:page.wait_for_load_state('networkidle',timeout=2500)
+    except Exception:pass
+    try:
+        page.wait_for_function(r"""() => /조회\s*시간\s*[:：]?\s*20\d{2}/.test(document.body.innerText) && Array.from(document.querySelectorAll('table')).some(t => /기본이율/.test(t.innerText))""",timeout=10000)
+    except Exception:pass
+    return parse_post(page.content(),page.url)
+
+
 def fetch_post(download):
     rows=[];errors=[]
-    for url in (POST, POST.replace('https://','https://www.')):
-        try:rows.extend(parse_post(download(url),url));break
-        except Exception as e:errors.append(str(e) if isinstance(e,SourceError) else f'{type(e).__name__} {getattr(e,"code","")}')
-    if not {r['kind'] for r in rows}=={'deposit','saving'}:
-        try:
-            from playwright.sync_api import sync_playwright
-            with sync_playwright() as pw:
-                browser=pw.chromium.launch(headless=True)
-                try:
-                    page=browser.new_page(locale='ko-KR',timezone_id='Asia/Seoul')
-                    for url in (POST, POST.replace('https://','https://www.')):
-                        try:
-                            page.goto(url,wait_until='domcontentloaded',timeout=25000)
-                            if urlparse(page.url).hostname not in ('epostbank.go.kr','www.epostbank.go.kr'):continue
-                            try:rows.extend(parse_post(page.content(),page.url))
-                            except SourceError:pass
-                            break
-                        except Exception as e:errors.append(type(e).__name__)
-                    for group in ('목돈굴리기상품','묵돈마련상품','목돈마련상품'):
-                        try:
-                            loc=page.locator('select').filter(has=page.locator('option',has_text=re.compile('^'+group+'$')))
-                            if loc.count()==1 and loc.is_visible():
-                                loc.select_option(label=group,timeout=3000)
-                            else:
-                                # The official page also uses a custom dropdown link.
-                                trigger=page.get_by_role('link',name=re.compile(r'^(인터넷가입상품|입출금이 자유로운상품|목돈굴리기상품|묵돈마련상품|목돈마련상품)$'))
-                                visible=[trigger.nth(j) for j in range(min(trigger.count(),15)) if trigger.nth(j).is_visible()]
-                                if len(visible)!=1:continue
-                                visible[0].click(timeout=3000)
-                                options=page.get_by_text(group,exact=True)
-                                visible_options=[options.nth(j) for j in range(min(options.count(),15)) if options.nth(j).is_visible()]
-                                if len(visible_options)!=1:continue
-                                visible_options[0].click(timeout=3000)
-                            try:page.wait_for_load_state('networkidle',timeout=4000)
-                            except Exception:pass
-                            # Selection may update data automatically or require public search button.
-                            search=page.get_by_role('button',name='조회',exact=True)
-                            if search.count()==1 and search.is_visible():search.click(timeout=3000)
-                            else:
-                                search=page.get_by_role('link',name='조회',exact=True)
-                                if search.count()==1 and search.is_visible():search.click(timeout=3000)
-                            try:page.wait_for_load_state('networkidle',timeout=6000)
-                            except Exception:pass
-                            rows.extend(parse_post(page.content()))
-                        except Exception as e:errors.append(type(e).__name__)
-                finally:browser.close()
-        except Exception as e:errors.append(type(e).__name__)
+    # Chromium succeeded on both official domains in the supplied diagnostic.
+    # Try the verified rendering route first, not the TLS-failing HTTP path.
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True)
+            try:
+                for url in (POST,POST.replace('https://','https://www.')):
+                    context=browser.new_context(locale='ko-KR',timezone_id='Asia/Seoul')
+                    try:
+                        page=context.new_page()
+                        rows.extend(_post_browser_rows(page,url))
+                        if {r['kind'] for r in rows}=={'deposit','saving'}:break
+                        # Normally the default page already exposes all products.
+                        # If not, use the visible public savings category only.
+                        for group in ('묵돈마련상품','목돈마련상품','목돈굴리기상품'):
+                            try:
+                                loc=page.locator('select').filter(has=page.locator('option',has_text=re.compile('^'+group+'$')))
+                                if loc.count()==1 and loc.is_visible():loc.select_option(label=group,timeout=3000)
+                                else:
+                                    trigger=page.get_by_role('link',name=re.compile(r'^(인터넷가입상품|입출금이 자유로운상품|목돈굴리기상품|묵돈마련상품|목돈마련상품)$'))
+                                    visible=[trigger.nth(j) for j in range(min(trigger.count(),15)) if trigger.nth(j).is_visible()]
+                                    if len(visible)!=1:continue
+                                    visible[0].click(timeout=3000)
+                                    opts=page.get_by_text(group,exact=True)
+                                    visible=[opts.nth(j) for j in range(min(opts.count(),15)) if opts.nth(j).is_visible()]
+                                    if len(visible)!=1:continue
+                                    visible[0].click(timeout=3000)
+                                for role in ('button','link'):
+                                    search=page.get_by_role(role,name='조회',exact=True)
+                                    if search.count()==1 and search.is_visible():
+                                        search.click(timeout=3000);break
+                                rows.extend(_post_browser_rows(page,url,navigate=False))
+                                if {r['kind'] for r in rows}=={'deposit','saving'}:break
+                            except Exception as e:errors.append(str(e) if isinstance(e,SourceError) else type(e).__name__)
+                        if rows:break
+                    except Exception as e:errors.append(str(e) if isinstance(e,SourceError) else type(e).__name__)
+                    finally:context.close()
+            finally:browser.close()
+    except Exception as e:errors.append(type(e).__name__)
+    if not rows:
+        for url in (POST,POST.replace('https://','https://www.')):
+            try:rows.extend(parse_post(download(url),url));break
+            except Exception as e:errors.append(str(e) if isinstance(e,SourceError) else type(e).__name__)
     rows=dedup(rows)
     if not rows:raise SourceError('우체국 공식 금리표 확인 실패 · '+', '.join(dict.fromkeys(errors)))
     kinds={r['kind'] for r in rows};desc='예금·적금' if len(kinds)==2 else '예금만' if 'deposit' in kinds else '적금만'
-    return rows,f'{desc} · 원문 조회일 확인(이전 공시 포함) · 명시 만기/기본금리만 · 전체 상품 미보장'
+    return rows,f'{desc} · 공식 공개 기본금리/조회일 확인 · 일부 상품/판매채널 미포함'
 
 
 def parse_suhyup(content,url=SUHYUP_BRANCH,today=None):
