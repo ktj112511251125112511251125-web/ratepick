@@ -9,6 +9,7 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 from fss import fetch_group
 from extra_products import LABELS as EXTRA_LABELS, collect_extra
+from pension_savings import PAGE as ANNUITY_PAGE, collect_annuity
 from pension import fetch_html_rates, parse_dc_html, parse_mirae_xlsx, PensionError, KIS, SAMSUNG
 from cooperative import fetch_mg, get_cu_rows, SourceError, MG_REPO, CU_URLS
 from regional_rates import fetch_nh, fetch_post, fetch_suhyup, NH, SUHYUP, FOREST, POST
@@ -34,7 +35,7 @@ SOURCES={
  'nh':('농·축협 (등록 조합)',NH), 'suhyup':('수협 회원조합',SUHYUP),
  'forest':('산림조합',FOREST), 'post':('우체국 예·적금',POST),
  'irp':('금감원 IRP',FSS_PENSION_PAGE), 'db':('금감원 DB',FSS_PENSION_PAGE),
- **{k:(v,FSS) for k,v in EXTRA_LABELS.items()}}
+ **{k:(v,ANNUITY_PAGE if k=='annuity' else FSS) for k,v in EXTRA_LABELS.items()}}
 
 def now():return datetime.now(KST).isoformat(timespec='seconds')
 def clean(s):return re.sub(r'\s+',' ',str(s or '')).strip()
@@ -198,7 +199,7 @@ def collect():
     if 'other' in sources and not sources['other'].get('rows'): sources.pop('other')
     requested={x.strip() for x in os.environ.get('RATEPICK_SOURCES','').split(',') if x.strip()}
     if requested-{'all'}-SOURCES.keys():raise ValueError('RATEPICK_SOURCES에 등록되지 않은 기관 ID가 있습니다')
-    key=os.environ.get('FSS_API_KEY','').strip(); stamp=now()
+    key=os.environ.get('FSS_API_KEY','').strip(); pension_key=os.environ.get('FSS_PENSION_API_KEY','').strip(); stamp=now()
     # Both FSS pension sources share ONE download per execution.
     pension_result=None; pension_error=None; pension_fallback=None
     include_extra=not requested or 'all' in requested or bool(requested & {'irp','db'})
@@ -212,6 +213,12 @@ def collect():
                 _,sector,kind=sid.split('-');rows=fetch_group(kind,sector,key)
                 rows=[dict(r,source_id=sid,source_url=FSS) for r in rows if r.get('base') is not None or r.get('max') is not None]
                 if not rows:raise ValueError('공시 상품 없음')
+            elif sid=='annuity':
+                if len(pension_key)!=32:s.update(status='needs_key',message='FSS_PENSION_API_KEY 32자리 연금용 인증키 확인 필요 · 최근 공시 유지');continue
+                rows,status,message,success=collect_annuity(pension_key,s.get('rows',[]),datetime.now(KST).date())
+                s.update(rows=rows,status=status,message=message)
+                if success:s['last_success']=stamp
+                continue
             elif sid in EXTRA_LABELS:
                 if len(key)!=32:s.update(status='needs_key',message='FSS_API_KEY 32자리 인증키 확인 필요 · 최근 공시 유지');continue
                 rows,status,message,success=collect_extra(sid,key,s.get('rows',[]),datetime.now(KST).date())
