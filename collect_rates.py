@@ -8,11 +8,13 @@ from urllib.request import Request, urlopen
 from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 from fss import fetch_group
+from extra_products import LABELS as EXTRA_LABELS, collect_extra
 from pension import fetch_html_rates, parse_dc_html, parse_mirae_xlsx, PensionError, KIS, SAMSUNG
 from cooperative import fetch_mg, get_cu_rows, SourceError, MG_REPO, CU_URLS
 from regional_rates import fetch_nh, fetch_post, fetch_suhyup, NH, SUHYUP, FOREST, POST
 from mg_direct import inspect_public_map
 from verified_seed import seed_rows
+from fss_pension import PAGE as FSS_PENSION_PAGE, fetch_export as fetch_pension_export, seed as pension_seed
 
 ROOT=Path(__file__).resolve().parent
 OUTPUT=ROOT/'site/data/rates.json'
@@ -24,12 +26,15 @@ SOURCES={
  'fss-bank-deposit':('은행 예금',FSS), 'fss-bank-saving':('은행 적금',FSS),
  'fss-savings-deposit':('저축은행 예금',FSS), 'fss-savings-saving':('저축은행 적금',FSS),
  'woori':('우리은행 DC',WOORI), 'mirae':('미래에셋증권 DC',MIRAE),
- 'kis':('한국투자증권 DC',KIS), 'samsung':('삼성증권 DC',SAMSUNG),
+ 'kis':('한국투자증권 DC',KIS), 'samsung':('삼성증권 DC',FSS_PENSION_PAGE),
+ 'pension-fss':('금감원 DC (추가 증권사 10개)',FSS_PENSION_PAGE),
  'mg':('MG새마을금고','https://www.kfcc.co.kr/map/main.do'),
  'cu-deposit':('신협 예금',CU_URLS['deposit']),
  'cu-saving':('신협 적금',CU_URLS['saving']),
  'nh':('농·축협 (등록 조합)',NH), 'suhyup':('수협 회원조합',SUHYUP),
- 'forest':('산림조합',FOREST), 'post':('우체국 예·적금',POST)}
+ 'forest':('산림조합',FOREST), 'post':('우체국 예·적금',POST),
+ 'irp':('금감원 IRP',FSS_PENSION_PAGE), 'db':('금감원 DB',FSS_PENSION_PAGE),
+ **{k:(v,FSS) for k,v in EXTRA_LABELS.items()}}
 
 def now():return datetime.now(KST).isoformat(timespec='seconds')
 def clean(s):return re.sub(r'\s+',' ',str(s or '')).strip()
@@ -194,6 +199,9 @@ def collect():
     requested={x.strip() for x in os.environ.get('RATEPICK_SOURCES','').split(',') if x.strip()}
     if requested-{'all'}-SOURCES.keys():raise ValueError('RATEPICK_SOURCES에 등록되지 않은 기관 ID가 있습니다')
     key=os.environ.get('FSS_API_KEY','').strip(); stamp=now()
+    # Both FSS pension sources share ONE download per execution.
+    pension_result=None; pension_error=None; pension_fallback=None
+    include_extra=not requested or 'all' in requested or bool(requested & {'irp','db'})
     for sid,(name,url) in SOURCES.items():
         if requested and 'all' not in requested and sid not in requested:continue
         s=sources.setdefault(sid,{'rows':[],'last_success':None});s.update(name=name,url=url,attempt_at=stamp)
@@ -204,7 +212,40 @@ def collect():
                 _,sector,kind=sid.split('-');rows=fetch_group(kind,sector,key)
                 rows=[dict(r,source_id=sid,source_url=FSS) for r in rows if r.get('base') is not None or r.get('max') is not None]
                 if not rows:raise ValueError('공시 상품 없음')
-            elif sid in ('woori','kis','samsung'):
+            elif sid in EXTRA_LABELS:
+                if len(key)!=32:s.update(status='needs_key',message='FSS_API_KEY 32자리 인증키 확인 필요 · 최근 공시 유지');continue
+                rows,status,message,success=collect_extra(sid,key,s.get('rows',[]),datetime.now(KST).date())
+                s.update(rows=rows,status=status,message=message)
+                if success:s['last_success']=stamp
+                continue
+            elif sid in ('samsung','pension-fss','irp','db'):
+                today=datetime.now(KST).date()
+                if pension_result is None and pension_error is None:
+                    try:pension_result=fetch_pension_export(today,include_extra=True) if include_extra else fetch_pension_export(today)
+                    except Exception as e:
+                        pension_error=str(e)[:200] if isinstance(e,PensionError) else type(e).__name__
+                if pension_result is not None and pension_result[0].get(sid):
+                    groups,meta=pension_result;rows=groups[sid]
+                    previous=s.get('rows',[])
+                    old_month=max((str(r.get('month') or r.get('valid_from') or '')[:7] for r in previous),default='')
+                    if old_month and meta['month']<old_month:
+                        raise PensionError('이전 공시월만 반환되어 최신 저장 자료 유지')
+                    # The month is the disclosure's reporting month, not an invented validity period.
+                    s.update(rows=rows,status='ok',url=rows[0]['source_url'],last_success=stamp,
+                             message=f'금감원 공식 엑셀 자동 다운로드 · {meta["month"]} 공시 · {len(rows)}개 비교 옵션 · 실제 적용기간/가입조건 확인 필요')
+                else:
+                    previous=s.get('rows',[])
+                    if not previous:
+                        if pension_fallback is None:pension_fallback=pension_seed(today,include_extra=True) if include_extra else pension_seed(today)
+                        groups,meta=pension_fallback;rows=groups[sid]
+                        s.update(rows=rows,status='snapshot',url=rows[0]['source_url'],
+                                 message=f'금감원 공식 엑셀 1회 가져오기 · {meta["month"]} 공시 · {len(rows)}개 비교 옵션 · 자동 다운로드 미확인 ({pension_error or "해당 제도 공시 미확인"})')
+                    else:
+                        manual=all(r.get('manual_snapshot') for r in previous)
+                        s.update(status='snapshot' if manual else 'error',url=previous[0].get('source_url') or FSS_PENSION_PAGE,
+                                 message=f'금감원 자동 다운로드 실패 ({pension_error}) · 최근 저장 공시 유지 · 실제 가입금리 확인')
+                continue
+            elif sid in ('woori','kis'):
                 rows=fetch_html_rates(sid,download)
                 rows=merge_dc_periods(rows,s.get('rows',[]),datetime.now(KST).date())
             elif sid=='mg':
@@ -249,7 +290,7 @@ def collect():
                 old_date=max((disclosure_key(r) for r in s.get('rows',[])),default='')
                 new_date=max((disclosure_key(r) for r in rows),default='')
                 if old_date and new_date and new_date<old_date:raise SourceError('이전 공시만 반환되어 최신 저장 자료 유지')
-            if sid in ('woori','kis','samsung','mirae'):
+            if sid in ('woori','kis','mirae'):
                 today=datetime.now(KST).date().isoformat()
                 active=sum(1 for r in rows if r['valid_from']<=today<=r['valid_to'])
                 if not active:status='snapshot'
@@ -263,7 +304,7 @@ def collect():
                 detail=str(ex)
             elif sid in ('mg','cu-deposit','cu-saving','nh','post','suhyup','forest'):
                 detail='공개자료 접속/형식 확인 필요'
-            if sid in ('woori','kis','samsung','mirae') and isinstance(ex,PensionError):
+            if sid in ('woori','kis','samsung','mirae','pension-fss') and isinstance(ex,PensionError):
                 detail=str(ex)[:250]
             elif sid=='woori' and isinstance(ex,ValueError):
                 # Only expose parser-authored diagnostics; never log a request URL or secret.
