@@ -99,3 +99,48 @@ test('v4.1 safety filter includes only known protection types, explicit and post
     assert.equal(protect41.matches({status},'all'),true);
   }
 });
+
+// v4.2: cumulative principal and paid interest exclude unpaid accrued interest.
+test('v4.2 repayment totals change at scheduled due date, not every live tick',()=>{
+  const at=local(2024,2,1),before=rp.loanMetric(contract,at-1,at-1),after=rp.loanMetric(contract,at,at),row=after.plan.rows[0];
+  assert.equal(before.principalPaid,0);assert.equal(before.paidInterest,0);assert.equal(before.paidTotal,0);assert.ok(before.accrued>0);
+  near(after.principalPaid,row.principal);near(after.scheduledPrincipal,row.principal);near(after.paidTotal,row.payment);near(after.paidInterest,row.interest);near(after.principalReduction,after.plan.principal-after.balance);
+  const mid=rp.loanMetric(contract,local(2024,2,15),local(2024,2,15));near(mid.paidTotal,after.paidTotal);assert.ok(mid.accrued>mid.paidInterest);
+});
+test('v4.2 principal equal, bullet, grace and zero rate close correctly',()=>{
+  for(const method of ['equal','principal','bullet']){
+    const h={...contract,amount:'12000000',term:'12',method,grace:'2',rate:'0'},p=rp.buildPlan(h),start=rp.loanMetric(h,p.rows[0].due,p.rows[0].due),last=rp.loanMetric(h,p.maturity,p.maturity);
+    assert.equal(start.principalPaid,0);near(last.principalPaid,p.principal);near(last.paidTotal,p.principal);assert.equal(last.paidInterest,0);assert.equal(last.balance,0);
+  }
+});
+test('v4.2 partial repayments count on their event dates including mid-period and due date',()=>{
+  for(const mode of ['payment','term']){
+    const h={...contract,prepayments:[{date:'2024-02-01',amount:20000000,mode},{date:'2024-02-16',amount:10000000,mode}]},p=rp.buildPlan(h);
+    for(const at of [local(2024,1,31),local(2024,2,1),local(2024,2,15),local(2024,2,16),p.maturity]){
+      const m=rp.loanMetric(h,at,at),expected=p.prepayments.filter(e=>e.at<=at).reduce((a,e)=>a+e.amount,0);
+      near(m.prepaidPrincipal,expected);near(m.principalPaid,m.scheduledPrincipal+expected);near(m.principalPaid,p.principal-m.balance);near(m.paidTotal,m.principalPaid+m.paidInterest);
+    }
+    near(rp.loanMetric(h,p.maturity,p.maturity).principalPaid,p.principal);
+  }
+});
+test('v4.2 balance corrections never masquerade as paid principal',()=>{
+  for(const round of ['0','2'])for(const correctBalance of ['50000000','110000000']){
+    const h={...contract,term:'12',correctRound:round,correctBalance},p=rp.buildPlan(h),at=local(2024,4,1),m=rp.loanMetric(h,at,at);
+    near(m.principalPaid,p.rows[m.paid-1].paidTotal);near(m.correctionDelta,p.adjustment);near(m.principalReduction,p.principal-m.balance);near(m.paidTotal,m.principalPaid+m.paidInterest);assert.notEqual(m.principalPaid,m.principalReduction);
+  }
+});
+test('v4.2 aggregate separates revolving repayments and excludes missing data',()=>{
+  const at=local(2026,12,5),a=rp.loanMetric(contract,at,at),b=rp.loanMetric({...contract,method:'principal',prepayments:[{date:'2024-03-01',amount:10000000,mode:'payment'}]},at,at),o=rp.loanMetric({...od,transactions:[{date:'2026-12-02',kind:'repay',amount:3000000},{date:'2026-12-03',kind:'draw',amount:2000000}]},at,at),s=rp.repaymentSummary([a,b,o,rp.loanMetric(loan,at,at),null]);
+  assert.equal(s.contracts,2);assert.equal(s.overdrafts,1);assert.equal(s.unknown,2);near(s.principalPaid,a.principalPaid+b.principalPaid);near(s.paidInterest,a.paidInterest+b.paidInterest);near(s.paidTotal,a.paidTotal+b.paidTotal);assert.equal(s.overdraftRepaid,3000000);
+});
+test('v4.2 loan repayment cards show totals, recorded credit repayments and correction notes in UI',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../site/index.html'),'utf8'),inline=html.match(/<script>([\s\S]*?)<\/script>/)[1],math=inline.slice(inline.indexOf('const rpSecYear='),inline.indexOf('function rpNum(')),declarations=math.slice(0,math.indexOf('function rpLoad('))+math.slice(math.indexOf('function rpPayment('));
+  const at=local(2026,12,5),a={...contract,correctRound:'2',correctBalance:'90000000'},b={...od,transactions:[{date:'2026-12-02',kind:'repay',amount:3000000}]};
+  const elements=new Map(),store=new Map([[rp.keys.loans,JSON.stringify([a,b,loan])]]),get=id=>{if(!elements.has(id))elements.set(id,{textContent:'',innerHTML:'',value:'',style:{},classList:{toggle(){}},querySelector(){return null}});return elements.get(id)};
+  const ctx=vm.createContext({Date:class extends Date{constructor(...args){super(...(args.length?args:[at]))}static now(){return at}},document:{getElementById:get,body:{classList:{contains:()=>false}}},location:{hash:''},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},rpHold:{deposit:[],saving:[],dc:[]},favorites:new Set(),setInterval:()=>0,console});
+  vm.runInContext(declarations+'\n'+source,ctx);
+  const fmt=n=>'₩'+Math.round(n).toLocaleString('ko-KR'),m=rp.loanMetric(a,at,at);
+  for(const [id,k] of [['rp42PrincipalPaid','principalPaid'],['rp42InterestPaid','paidInterest'],['rp42PaidTotal','paidTotal'],['rp3-loans-0-principalPaid','principalPaid'],['rp3-loans-0-paidTotal','paidTotal']])assert.equal(get(id).textContent,fmt(m[k]));
+  assert.equal(get('rp42OverdraftPaid').textContent,'₩3,000,000');assert.equal(get('rp3-loans-1-repaid').textContent,'₩3,000,000');assert.equal(get('rp42Correction').hidden,false);assert.match(get('rp42Correction').textContent,/보정 차액/);assert.match(get('rp42Coverage').textContent,/미확인/);
+  assert.match(get('rp3LoanRows').innerHTML,/현재까지 갚은 금액/);assert.match(get('rp3LoanRows').innerHTML,/누적 원금 상환/);
+});
