@@ -53,3 +53,49 @@ test('partial repayment influences remaining interest without rewriting prior ac
 test('overdraft forecast requires future maturity and uses used balance only',()=>{const at=local(2026,12,2),m=rp.loanMetric(od,at,at),a=rp.loanTimeline(m,at);near(a.future,1e7*.05/365*((m.plan.maturity-at)/86400000));for(const maturity of ['', '2026-12-01']){const h={...od,maturity},m=rp.loanMetric(h,at,at);assert.equal(rp.loanTimeline(m,at).future,null);}assert.equal(rp.loanTimeline(rp.loanMetric(loan,now,midnight),now).future,null);});
 test('partial forecast never masquerades as entire portfolio or future net',()=>{const i=rp.interestSummary([{today:1,accrued:50,future:150}]),c=rp.interestSummary([{today:3,accrued:30,future:70},{today:4,accrued:20,future:null}]),n=rp.netTimeline(i,c);assert.equal(c.known,1);assert.equal(c.count,2);assert.equal(c.lifetime,100);assert.equal(c.accrued,50);assert.equal(c.future,70);assert.equal(n.today,-6);assert.equal(n.accrued,0);assert.equal(n.future,null);assert.equal(n.lifetime,null);});
 test('complete forecasts, empty portfolio, and zero-interest contracts',()=>{const i=rp.interestSummary([{today:4,accrued:100,future:200}]),c=rp.interestSummary([{today:6,accrued:150,future:250}]);assert.deepEqual(rp.netTimeline(i,c),{today:-2,accrued:-50,future:-50,lifetime:-100,complete:true});const z=rp.interestSummary([]);assert.equal(z.future,0);assert.equal(z.lifetime,0);assert.equal(z.complete,true);const r=rp.interestSummary([{today:0,accrued:0,future:0}]);assert.equal(r.known,1);assert.equal(r.complete,true);});
+
+// v4.1: protection classification must never turn an unknown disclosure into a verified claim.
+const protect41=require('../site/protection.js');
+const cls41=(row,view='dc')=>protect41.classify(row,view);
+test('v4.1 explicit DC protection and contrary ELB disclosure are distinguished',()=>{
+  assert.equal(cls41({type:'은행·기타 예금',issuer:'국민은행',protect:'보호'}).status,'confirmed');
+  assert.equal(cls41({type:'ELB/DLB',issuer:'SK증권 ELB',protect:'미확인'}).status,'nonprotected');
+  assert.equal(cls41({type:'ELB/DLB',protect:'보호'}).status,'unknown');
+  assert.equal(cls41({type:'저축은행 예금',protect:'비보호'}).status,'nonprotected');
+});
+test('v4.1 source category provides only a type-level classification',()=>{
+  for(const category of ['은행 예적금','저축은행 예적금','이율보증형 보험']){
+    assert.equal(cls41({category,protect:'미확인'},'irp').status,'type');
+  }
+  assert.equal(cls41({type:'은행·기타 예금',issuer:'알 수 없는 제공기관',protect:'미확인'}).status,'unknown');
+  assert.equal(cls41({category:'증권금융회사 예탁금'},'irp').status,'unknown');
+  assert.equal(cls41({category:'정부보증채'},'irp').status,'nonprotected');
+});
+test('v4.1 ELB, DLB, RP and commercial paper are excluded from protection',()=>{
+  for(const category of ['원리금파생상품결합사채','발행어음 및 표지어음','환매조건부 매수계약','RP'])assert.equal(cls41({category},'irp').status,'nonprotected');
+  assert.equal(cls41({category:'은행 예적금',protect:'보호'},'db').status,'nonprotected');
+});
+test('v4.1 ordinary savings distinguish bank, cooperatives, postal state and unknown',()=>{
+  const d={kind:'deposit',name:'정기예금'};
+  assert.equal(cls41({...d,source_id:'fss-bank-deposit'},'ordinary').status,'type');
+  assert.equal(cls41({...d,source_id:'cu-deposit'},'ordinary').regime,'신협중앙회');
+  assert.equal(cls41({...d,source_id:'mg'},'ordinary').regime,'새마을금고중앙회');
+  assert.equal(cls41({...d,bank:'우체국',source_id:'post'},'ordinary').status,'state');
+  assert.equal(cls41({category:'우체국 예적금'},'irp').status,'state');
+  assert.equal(cls41({...d,source_id:'other'},'ordinary').status,'unknown');
+  assert.equal(cls41({...d,source_id:'mg',name:'출자금'},'ordinary').status,'nonprotected');
+});
+test('v4.1 annuity fund and insurance use distinct labels, not guaranteed investment returns',()=>{
+  assert.equal(cls41({annuity_feed:'performance',sector_label:'자산운용',product:'주식형 연금저축펀드'},'annuity').status,'nonprotected');
+  assert.equal(cls41({annuity_feed:'insurance',product:'연금저축보험'},'annuity').status,'type');
+  assert.equal(cls41({annuity_feed:'performance',sector_label:'생명보험',product:'변액연금저축보험'},'annuity').status,'unknown');
+  assert.equal(cls41({annuity_feed:'performance',sector_label:'은행',product:'연금저축신탁'},'annuity').status,'type');
+  assert.equal(cls41({guarantee_status:'원금보장',product:'알 수 없는 상품'},'annuity').status,'unknown');
+});
+test('v4.1 safety filter includes only known protection types, explicit and postal labels',()=>{
+  for(const status of ['confirmed','type','state','nonprotected','unknown']){
+    assert.equal(protect41.matches({status},'eligible'),['confirmed','type','state'].includes(status));
+    assert.equal(protect41.matches({status},'confirmed'),status==='confirmed');
+    assert.equal(protect41.matches({status},'all'),true);
+  }
+});
