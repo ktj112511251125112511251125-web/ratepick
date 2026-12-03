@@ -1,4 +1,4 @@
-/* RATEPICK 4.0: interest timeline and cumulative net LIVE; partial prepayment history, contract-based loan schedule, local-only LIVE and personal backup. */
+/* RATEPICK 4.2: principal repayment accounting; interest timeline and cumulative net LIVE; partial prepayment history, contract-based loan schedule, local-only LIVE and personal backup. */
 'use strict';
 const RP3 = (() => {
   const year=365*86400, day=86400, maxAmount=1e12;
@@ -168,6 +168,27 @@ const RP3 = (() => {
     accrued+=balance*factor*(at-prev)/1000;
     return {balance,accrued,speed:balance*factor,drawn,repaid};
   }
+  // Scheduled principal and dated prepayments are repayments; a balance correction
+  // is an unexplained difference, not proof of a cash payment. Never add it twice.
+  function repaymentState(plan,state,at){
+    const scheduledPrincipal=state.paid?plan.rows[state.paid-1].paidTotal:0;
+    const prepaidPrincipal=(plan.prepayments||[]).reduce((sum,e)=>sum+(e.at<=at?e.amount:0),0);
+    const correctionDelta=plan.hasCorrection&&plan.round<=state.paid
+      ? (plan.round===0?plan.initialDelta:plan.rows[plan.round-1].adjustment) : 0;
+    const principalPaid=scheduledPrincipal+prepaidPrincipal;
+    return {scheduledPrincipal,prepaidPrincipal,principalPaid,correctionDelta,
+      principalReduction:principalPaid+correctionDelta,paidTotal:principalPaid+state.paidInterest};
+  }
+  function repaymentSummary(metrics){
+    const sum={contracts:0,overdrafts:0,unknown:0,corrected:0,principalPaid:0,paidInterest:0,paidTotal:0,principalReduction:0,correctionDelta:0,overdraftRepaid:0};
+    for(const m of metrics){
+      if(!m){sum.unknown++;continue;}
+      if(m.contract){sum.contracts++;if(m.plan.hasCorrection)sum.corrected++;for(const k of ['principalPaid','paidInterest','paidTotal','principalReduction','correctionDelta'])sum[k]+=m[k];}
+      else if(m.overdraft){sum.overdrafts++;sum.overdraftRepaid+=m.repaid;}
+      else sum.unknown++;
+    }
+    return sum;
+  }
   function loanMetric(h,now,midnight){
     if(h.mode==='overdraft'){
       const p=getOverdraftPlan(h);if(!p||now<p.start||p.entries.some(e=>e.at>now))return null;
@@ -177,7 +198,7 @@ const RP3 = (() => {
     if(h.mode==='contract'){
       const plan=getPlan(h);if(!plan||now<plan.start)return null;
       const state=contractState(plan,now);if(plan.hasCorrection&&plan.round>state.paid)return null;
-      return {...state,today:Math.max(0,state.accrued-contractState(plan,midnight).accrued),plan,remainingInterest:Math.max(0,plan.totalInterest-state.paidInterest),contract:true};
+      return {...state,...repaymentState(plan,state,now),today:Math.max(0,state.accrued-contractState(plan,midnight).accrued),plan,remainingInterest:Math.max(0,plan.totalInterest-state.paidInterest),contract:true};
     }
     const balance=num(h.amount,0,maxAmount), rate=num(h.rate,0,100), start=time(h.start);
     if(balance===null||rate===null||!Number.isFinite(start)||start>now)return null;
@@ -254,7 +275,7 @@ const RP3 = (() => {
     const f=payload.data.favorites;if(!Array.isArray(f)||f.length>10000||f.some(x=>typeof x!=='string'||x.length>256))throw Error('관심 상품 형식 오류');out.favorites=f;
     out.dark=payload.data.dark===true;out.extraTheme=payload.data.extraTheme==='dark'?'dark':'light';return out;
   }
-  return {year,day,num,loanMetric,refinance,keys,cleanHolding,cleanBackup,buildPlan,contractState,dateText,monthlyPayment,overdraftPlan,overdraftState,assetTimeline,loanTimeline,interestSummary,netTimeline};
+  return {year,day,num,loanMetric,refinance,keys,cleanHolding,cleanBackup,buildPlan,contractState,dateText,monthlyPayment,overdraftPlan,overdraftState,assetTimeline,loanTimeline,interestSummary,netTimeline,repaymentState,repaymentSummary};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=RP3;
 if(typeof document!=='undefined')(()=>{
@@ -291,7 +312,7 @@ if(typeof document!=='undefined')(()=>{
       <div class="rp3-fields rp38-fields">${field(i,h,'name','\uAE08\uC735\uAE30\uAD00 / \uB300\uCD9C\uBA85','text','maxlength="100"')}${field(i,h,'limit','\uB300\uCD9C \uD55C\uB3C4 (\uC6D0)','number','min="1" max="1000000000000" step="1" placeholder="\uC57D\uC815 \uD55C\uB3C4"')}${field(i,h,'amount','\uAE30\uC900\uC77C \uC0AC\uC6A9\uC794\uC561 (\uC6D0)','number','min="0" max="1000000000000" step="1" placeholder="\uC2E4\uC81C \uC0AC\uC6A9\uC561"')}${field(i,h,'rate','\uC5F0 \uC57D\uC815\uAE08\uB9AC (%)','number','min="0" max="100" step="0.001"')}${field(i,h,'start','\uC774\uC790 \uACC4\uC0B0 \uAE30\uC900\uC77C','date')}${field(i,h,'maturity','\uB9CC\uAE30\uC77C (\uC120\uD0DD)','date')}</div>
       <p class="rp3-note">\uCD5C\uCD08 \uAC1C\uC124\uC77C\uBD80\uD130 \uAE30\uB85D\uD558\uAC70\uB098, \uC624\uB298 \uB0A8\uC740 \uC0AC\uC6A9\uC794\uC561\uC73C\uB85C \uC2DC\uC791\uD558\uC138\uC694. \uAE30\uC900\uC77C \uC774\uC804 \uC774\uC790\uB294 \uCD94\uC815\uD558\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.</p>
       <div class="rp38-dashboard rp39-credit-dashboard"><div class="rp38-main"><div><span class="rp38-kicker">USED CREDIT / LIVE</span><small>\uD604\uC7AC \uC0AC\uC6A9 \uC794\uC561</small><strong id="${prefix}balance">—</strong><div class="rp38-progress rp39-util"><i id="${prefix}progress"></i></div><div class="rp38-progress-label"><span id="${prefix}usage">—</span><span id="${prefix}limitText">—</span></div></div><div class="rp38-next"><span class="rp38-kicker">AVAILABLE CREDIT</span><small>\uB0A8\uC740 \uB300\uCD9C \uD55C\uB3C4 (\uCD94\uC815)</small><strong id="${prefix}available">—</strong><small id="${prefix}maturity">—</small></div></div>
-      <div class="rp38-metrics">${metric('\uB204\uC801 \uCD94\uC815 \uC774\uC790 \u00B7 LIVE','total','rp38-red')}${metric('\uD604\uC7AC \uD558\uB8E8 \uC774\uC790','speed','rp38-red')}${metric('\uC774\uBC88 \uB2EC \uBC1C\uC0DD \uC774\uC790','month','rp38-red')}${metric('\uC624\uB298 \uBC1C\uC0DD \uC774\uC790','today','rp38-red')}${metric('\uCD94\uAC00 \uC778\uCD9C \uD569\uACC4','drawn')}${metric('\uC0C1\uD658 \uD569\uACC4','repaid')}</div></div>
+      <div class="rp38-metrics">${metric('\uB204\uC801 \uCD94\uC815 \uC774\uC790 \u00B7 LIVE','total','rp38-red')}${metric('\uD604\uC7AC \uD558\uB8E8 \uC774\uC790','speed','rp38-red')}${metric('\uC774\uBC88 \uB2EC \uBC1C\uC0DD \uC774\uC790','month','rp38-red')}${metric('\uC624\uB298 \uBC1C\uC0DD \uC774\uC790','today','rp38-red')}${metric('\uCD94\uAC00 \uC778\uCD9C \uD569\uACC4','drawn')}${metric('누적 원금 상환 (기록 기준)','repaid','rp42-green')}</div></div>
       <section class="rp39-prepay"><div class="rp39-head"><div><span class="rp38-kicker">DRAW & REPAY / HISTORY</span><b>\uC0AC\uC6A9 \u00B7 \uC0C1\uD658 \uC774\uB825</b><p>\uCD94\uAC00 \uC0AC\uC6A9\uD558\uAC70\uB098 \uAC1A\uC558\uC744 \uB54C\uB9C8\uB2E4 \uC774\uB825\uC744 \uCD94\uAC00\uD558\uC138\uC694.</p></div></div>
       <div class="rp39-entry rp3-fields"><label>\uAC70\uB798\uC77C<input type="date" id="${prefix}eventDate" value="${RP3.dateText(new Date())}" max="${RP3.dateText(new Date())}" min="${E(h.start)}"></label><label>\uAC70\uB798 \uC720\uD615<select id="${prefix}eventKind"><option value="draw">\uCD94\uAC00 \uC778\uCD9C (+)</option><option value="repay">\uC0C1\uD658 (−)</option></select></label><label>\uAE08\uC561 (\uC6D0)<input type="number" min="1" max="1000000000000" step="1" id="${prefix}eventAmount" placeholder="\uAC70\uB798 \uAE08\uC561"></label><button type="button" class="btn rp39-add" data-od-add="${i}">+ \uC774\uB825 \uB4F1\uB85D</button></div>
       <div class="rp39-history">${(h.transactions||[]).length?(h.transactions||[]).map((e,j)=>`<div class="rp39-history-row"><span>${E(e.date)}</span><b class="${e.kind==='draw'?'rp3-cost':''}">${e.kind==='draw'?'+':'−'}${money(Number(e.amount))}</b><span>${e.kind==='draw'?'\uC778\uCD9C':'\uC0C1\uD658'} <small>\u00B7 \uC794\uC561 <span id="${prefix}eventBalance${j}">${entries[j]?money(entries[j].balance):'—'}</span></small></span><button type="button" class="btn" data-od-remove="${i}" data-event="${j}">\uC0AD\uC81C</button></div>`).join(''):'<span class="rp3-note">\uB4F1\uB85D\uB41C \uAC70\uB798\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.</span>'}</div>
@@ -317,7 +338,8 @@ if(typeof document!=='undefined')(()=>{
       <p class="rp3-note">은행에서 적용한 방식을 선택하세요. 만기일시상환은 만기 유지 방식만 가능합니다. 회차 보정과 중도상환 이력은 중복 적용할 수 없습니다.</p><div class="rp39-history">${(h.prepayments||[]).length?(h.prepayments||[]).map((e,j)=>`<div class="rp39-history-row"><span>${E(e.date)}</span><b>−${money(Number(e.amount))}</b><span>${e.mode==='term'?'기간 단축':'만기 유지'}</span><button type="button" class="btn" data-prepay-remove="${i}" data-event="${j}">삭제</button></div>`).join(''):'<span class="rp3-note">등록된 중도상환 이력이 없습니다.</span>'}</div>
       <div class="rp39-savings"><div><small>예상 이자 절감액 · 중도상환 미실시 대비</small><strong id="${prefix}prepaySaved">—</strong></div><div><small>예상 단축 기간</small><strong id="${prefix}monthsSaved">—</strong></div></div></section>
       <div class="rp38-dashboard"><div class="rp38-main"><div><span class="rp38-kicker">OUTSTANDING PRINCIPAL</span><small>현재 예상 대출원금</small><strong id="${prefix}balance">—</strong><div class="rp38-progress"><i id="${prefix}progress"></i></div><div class="rp38-progress-label"><span id="${prefix}progressText">계약정보 입력 후 계산</span><span id="${prefix}rounds">—</span></div></div><div class="rp38-next"><span class="rp38-kicker">NEXT PAYMENT</span><small>다음 원리금 납부액</small><strong id="${prefix}nextPayment">—</strong><small id="${prefix}nextDate">—</small><div class="rp38-split"><i id="${prefix}principalBar"></i><i id="${prefix}interestBar"></i></div><div class="rp38-progress-label"><span id="${prefix}nextPrincipal">원금 —</span><span id="${prefix}nextInterest">이자 —</span></div></div></div>
-      <div class="rp38-metrics">${metric('누적 추정 이자 · LIVE','total','rp38-red')}${metric('현재 하루 예상 이자','speed','rp38-red')}${metric('경과 회차 이자 (예정)','paidInterest')}${metric('남은 예정 이자 (미납 회차)','remainingInterest')}${metric('전체 약정기간 예상 이자','allInterest')}${metric('만기 예정일','maturity')}</div></div>
+      <section class="rp42-paid" aria-label="현재까지 상환내역"><div class="rp42-paid-title"><span>REPAYMENT / TO DATE</span><b>현재까지 갚은 금액</b></div><div class="rp42-paid-grid">${metric('누적 원금 상환 (추정)','principalPaid','rp42-green')}${metric('누적 납부 이자 (추정)','paidInterest','rp38-red')}${metric('누적 원리금 납부 (추정)','paidTotal')}</div><div class="rp42-breakdown"><span>정기상환 원금 <b id="${prefix}scheduledPrincipal">—</b></span><span>중도상환 원금 <b id="${prefix}prepaidPrincipal">—</b></span></div><p class="rp42-correction" id="${prefix}correctionNote" hidden></p><p class="rp42-note">경과 회차 정상 납부 가정 · 실제 등록한 중도상환 포함 · 아직 납부하지 않은 경과 이자 및 잔액 보정 차액 제외</p></section>
+      <div class="rp38-metrics">${metric('누적 추정 이자 · LIVE','total','rp38-red')}${metric('현재 하루 예상 이자','speed','rp38-red')}${metric('최초 대출원금','initialPrincipal')}${metric('남은 예정 이자 (미납 회차)','remainingInterest')}${metric('전체 약정기간 예상 이자','allInterest')}${metric('만기 예정일','maturity')}</div></div>
       <details class="rp38-schedule" data-schedule="${i}"><summary>대출 상환 예정표 · 잔액 변화 그래프</summary><div id="${prefix}chart"></div><div class="rp38-table-wrap" id="${prefix}scheduleTable">약정정보를 입력하세요.</div><button type="button" class="btn" data-csv="${i}">↓ 상환 예정표 CSV 저장</button></details>
     </article>`;
   }
@@ -334,12 +356,14 @@ if(typeof document!=='undefined')(()=>{
     const lines=['회차,상환예정일,원리금(원),원금(원),이자(원),중도상환원금(원),잔액보정(원),상환후잔액(원)',...m.plan.rows.map(r=>[r.k,RP3.dateText(new Date(r.due)),...([r.payment,r.principal,r.interest,r.prepayment||0,-r.adjustment,r.balance].map(Math.round))].join(','))];const url=URL.createObjectURL(new Blob(['\uFEFF'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=`RATEPICK-loan-${i+1}-schedule.csv`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   function updateContract(h,i,m){const prefix=`rp3-loans-${i}-`,v=(k,x)=>set(prefix+k,x),bar=(k,x)=>{const el=$3(prefix+k);if(el)el.style.width=x+'%';};
-    if(!m){v('status','계약조건 또는 보정값 확인 필요');for(const k of ['balance','nextPayment','nextDate','nextPrincipal','nextInterest','paidInterest','remainingInterest','allInterest','maturity','total','speed','rounds','prepayTotal','prepaySaved','monthsSaved'])v(k,'—');v('progressText','계약정보 입력 후 계산');for(const k of ['progress','principalBar','interestBar'])bar(k,0);return;}
+    if(!m){v('status','계약조건 또는 보정값 확인 필요');for(const k of ['balance','nextPayment','nextDate','nextPrincipal','nextInterest','paidInterest','principalPaid','paidTotal','scheduledPrincipal','prepaidPrincipal','initialPrincipal','remainingInterest','allInterest','maturity','total','speed','rounds','prepayTotal','prepaySaved','monthsSaved'])v(k,'—');v('progressText','계약정보 입력 후 계산');const note=$3(prefix+'correctionNote');if(note){note.hidden=true;note.textContent='';}for(const k of ['progress','principalBar','interestBar'])bar(k,0);return;}
     const p=m.plan,next=m.next,rawPct=(1-m.balance/p.principal)*100,pct=Math.min(100,Math.max(0,rawPct));
     v('status',m.balance===0?'예정 원금 상환 완료':`정상 상환 가정${h.rateType==='variable'?' · 입력 금리 전 기간 동일 적용':''}${p.hasCorrection?' · 잔액 보정':''}${p.prepayments?.length?' · 중도상환 반영':''}`);
-    v('balance',money(m.balance));bar('progress',pct);v('progressText',`최초 원금 대비 ${Math.abs(rawPct).toFixed(2)}% ${rawPct<0?'증가':'감소'}`);v('rounds',`${m.paid} / ${p.rows.length}회 경과`);v('prepayTotal',money(p.prepayTotal||0));v('prepaySaved',money(p.interestSaved||0,0,true));v('monthsSaved',`${p.monthsSaved||0}개월`);
+    v('balance',money(m.balance));bar('progress',pct);v('progressText',`최초 원금 대비 ${Math.abs(rawPct).toFixed(2)}% ${rawPct<0?'증가':'감소'}`);v('rounds',`${m.paid} / ${p.rows.length}회 경과`);v('prepayTotal',money(m.prepaidPrincipal));v('prepaySaved',money(p.interestSaved||0,0,true));v('monthsSaved',`${p.monthsSaved||0}개월`);
     v('nextPayment',next&&m.balance>0?money(next.payment):'상환 종료');v('nextDate',next&&m.balance>0?RP3.dateText(new Date(next.due))+' 예정':'예정 완납');v('nextPrincipal',next?'원금 '+money(next.principal):'원금 —');v('nextInterest',next?'이자 '+money(next.interest):'이자 —');bar('principalBar',next?.payment?next.principal/next.payment*100:0);bar('interestBar',next?.payment?next.interest/next.payment*100:0);
-    v('paidInterest',money(m.paidInterest));v('remainingInterest',money(m.remainingInterest));v('allInterest',money(p.totalInterest));v('maturity',RP3.dateText(new Date(p.maturity)));v('total',cost(m.accrued));v('speed',cost(m.speed*RP3.day,2)+' / 일');
+    v('initialPrincipal',money(p.principal));v('principalPaid',money(m.principalPaid));v('scheduledPrincipal',money(m.scheduledPrincipal));v('prepaidPrincipal',money(m.prepaidPrincipal));v('paidInterest',money(m.paidInterest));v('paidTotal',money(m.paidTotal));
+    const note=$3(prefix+'correctionNote');if(note){note.hidden=!p.hasCorrection;if(p.hasCorrection)v('correctionNote',`잔액 보정 차액 ${money(m.correctionDelta,0,true)} · 최초 대비 원금 감소액 ${money(m.principalReduction)} (보정 포함). 보정 차액은 상환 여부가 확인되지 않아 누적 원리금 납부에서 제외합니다.`);}
+    v('remainingInterest' ,money(m.remainingInterest));v('allInterest',money(p.totalInterest));v('maturity',RP3.dateText(new Date(p.maturity)));v('total',cost(m.accrued));v('speed',cost(m.speed*RP3.day,2)+' / 일');
   }
   function render(kind){const box=$3(kind==='loans'?'rp3LoanRows':'rp3IrpRows');
     const field=(i,h,key,title,type,attrs='')=>`<label>${title}<input type="${type}" data-idx="${i}" data-field="${key}" value="${E(h[key])}" ${attrs}></label>`;
@@ -390,8 +414,9 @@ if(typeof document!=='undefined')(()=>{
         if(kind==='irp'){irpTotal+=m.total;irpEarned+=m.earned;irpSpeed+=m.velocity;set(prefix+'status',m.status);set(prefix+'total','예상액 '+money(m.total,4));set(prefix+'speed',money(m.velocity,5,true)+' / 초');}
       });
     }
+    const repaymentMetrics=[];
     holdings.loans.forEach((h,i)=>{
-      const m=RP3.loanMetric(h,now,m0),prefix=`rp3-loans-${i}-`;
+      const m=RP3.loanMetric(h,now,m0),prefix=`rp3-loans-${i}-`;repaymentMetrics.push(m);
       if(h.mode==='contract')updateContract(h,i,m);
       if(h.mode==='overdraft')updateOverdraft(h,i,m);
       if(!m){invalid++;if(h.mode!=='contract'&&h.mode!=='overdraft'){set(prefix+'status','잔액·금리·기준일 확인 필요');set(prefix+'total','—');set(prefix+'speed','—');}return;}
@@ -422,6 +447,10 @@ if(typeof document!=='undefined')(()=>{
     set('rp3CostToday','오늘 '+cost(expense));set('rp3CostSpeed',cost(loanSpeed,5)+' / 초');set('rp3DebtPrincipal','현재 대출잔액 '+money(debt));
     const sum=velocity+loanSpeed,share=sum?velocity/sum*100:0,out=sum?100-share:0;
     $3('rp3InBar').style.width=share+'%';$3('rp3OutBar').style.width=out+'%';set('rp3InShare',f(share,1)+'%');set('rp3OutShare',f(out,1)+'%');
+    const repayments=RP3.repaymentSummary(repaymentMetrics),contractAmount=k=>repayments.contracts?money(repayments[k]):'—';
+    set('rp42PrincipalPaid',contractAmount('principalPaid'));set('rp42InterestPaid',contractAmount('paidInterest'));set('rp42PaidTotal',contractAmount('paidTotal'));set('rp42OverdraftPaid',repayments.overdrafts?money(repayments.overdraftRepaid):'—');
+    set('rp42Coverage',`약정형 ${repayments.contracts}개 정상 납부 가정 · 마이너스통장 ${repayments.overdrafts}개 기록된 상환만 별도 표시${repayments.unknown?' · 잔액형/입력 미완료 '+repayments.unknown+'개 상환내역 미확인':''}.`);
+    const correction=$3('rp42Correction');if(correction){correction.hidden=!repayments.corrected;if(repayments.corrected)set('rp42Correction',`약정형 최초 대비 원금 감소액 ${money(repayments.principalReduction)} (잔액 보정 포함). 보정 차액 ${money(repayments.correctionDelta,0,true)}은 상환 합계에서 제외했습니다.`);}
     set('rp3LoanBalance',money(debt));set('rp3LoanAccrued',cost(loanAccrued));set('rp3LoanDay',cost(loanSpeed*RP3.day,2));
     set('rp38NextTotal',contractCount?money(nextPayments):'—');set('rp38RemainingTotal',contractCount?money(remainingTotal):'—');set('rp38LoanModes',`\uC57D\uC815\uD615 ${contractCount}\uAC1C / \uB9C8\uC774\uB108\uC2A4 ${overdraftCount}\uAC1C / \uC794\uC561\uD615 ${legacyCount}\uAC1C${(legacyCount||overdraftCount)?' (\uB2E4\uC74C \uB0A9\uBD80\uC561\u00B7\uB0A8\uC740 \uC774\uC790\uB294 \uC57D\uC815\uD615\uB9CC)':''}`);
     set('rp3IrpBalance',money(irpTotal));set('rp3IrpEarned',money(irpEarned,4,true));set('rp3IrpDay',money(irpSpeed*RP3.day,2,true));
