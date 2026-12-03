@@ -1,4 +1,4 @@
-/* RATEPICK 3.9: partial prepayment history, contract-based loan schedule, local-only LIVE and personal backup. */
+/* RATEPICK 4.0: interest timeline and cumulative net LIVE; partial prepayment history, contract-based loan schedule, local-only LIVE and personal backup. */
 'use strict';
 const RP3 = (() => {
   const year=365*86400, day=86400, maxAmount=1e12;
@@ -184,6 +184,31 @@ const RP3 = (() => {
     const speed=balance*rate/100/year;
     return {balance,speed,accrued:speed*(now-start)/1000,today:speed*Math.max(0,now-Math.max(start,midnight))/1000};
   }
+  // Today's interest is part of accrued interest, not an additional cost/income.
+  // Forecasts cover each registered product's own end date, never a common calendar period.
+  function assetTimeline(metric,today){
+    const accrued=metric.earned,total=metric.maturityInterest;
+    return {today,accrued,future:Number.isFinite(total)?Math.max(0,total-accrued):null};
+  }
+  function loanTimeline(metric,now){
+    let future=null;
+    if(metric.contract)future=Math.max(0,metric.plan.totalInterest-metric.accrued);
+    else if(metric.overdraft&&metric.plan.maturity!==null&&metric.plan.maturity>=now)
+      future=metric.speed*(metric.plan.maturity-now)/1000;
+    // Legacy balance-only loans and expired/undated overdrafts have no valid horizon.
+    return {today:metric.today,accrued:metric.accrued,future};
+  }
+  function interestSummary(items){
+    const sum={count:items.length,known:0,today:0,accrued:0,future:0,lifetime:0};
+    for(const m of items){sum.today+=m.today;sum.accrued+=m.accrued;
+      if(Number.isFinite(m.future)&&m.future>=0){sum.known++;sum.future+=m.future;sum.lifetime+=m.accrued+m.future;}}
+    return {...sum,future:sum.known||!sum.count?sum.future:null,lifetime:sum.known||!sum.count?sum.lifetime:null,complete:sum.known===sum.count};
+  }
+  function netTimeline(income,cost){
+    const complete=income.complete&&cost.complete;
+    return {today:income.today-cost.today,accrued:income.accrued-cost.accrued,
+      future:complete?income.future-cost.future:null,lifetime:complete?income.lifetime-cost.lifetime:null,complete};
+  }
   function refinance(balance,oldRate,newRate){
     const a=num(balance,0,maxAmount),b=num(oldRate,0,100),c=num(newRate,0,100);
     if(a===null||b===null||c===null)return null;
@@ -229,7 +254,7 @@ const RP3 = (() => {
     const f=payload.data.favorites;if(!Array.isArray(f)||f.length>10000||f.some(x=>typeof x!=='string'||x.length>256))throw Error('관심 상품 형식 오류');out.favorites=f;
     out.dark=payload.data.dark===true;out.extraTheme=payload.data.extraTheme==='dark'?'dark':'light';return out;
   }
-  return {year,day,num,loanMetric,refinance,keys,cleanHolding,cleanBackup,buildPlan,contractState,dateText,monthlyPayment,overdraftPlan,overdraftState};
+  return {year,day,num,loanMetric,refinance,keys,cleanHolding,cleanBackup,buildPlan,contractState,dateText,monthlyPayment,overdraftPlan,overdraftState,assetTimeline,loanTimeline,interestSummary,netTimeline};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=RP3;
 if(typeof document!=='undefined')(()=>{
@@ -242,7 +267,7 @@ if(typeof document!=='undefined')(()=>{
   const E=v=>String(v??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
   const f=(n,d=0)=>Math.abs(n).toLocaleString('ko-KR',{minimumFractionDigits:d,maximumFractionDigits:d});
   const money=(n,d=0,signed=false)=>(n<0?'−':signed&&n>0?'+':'')+'₩'+f(n,d);
-  const cost=(n,d=4)=>'−₩'+f(n,d);
+  const cost=(n,d=4)=>(n>0?'−':'')+'₩'+f(n,d);
   const set=(id,value)=>{const el=$3(id);if(el&&el.textContent!==value)el.textContent=value;};
   function localDate(d){return rpLocal(d)}
   function sign(id,value,d=4,suffix=''){
@@ -353,12 +378,14 @@ if(typeof document!=='undefined')(()=>{
   function tick(){
     const now=Date.now(), midnight=new Date(now);midnight.setHours(0,0,0,0);const m0=midnight.getTime();
     let total=0,income=0,velocity=0,valid=0,invalid=0,demos=0,irpTotal=0,irpEarned=0,irpSpeed=0,debt=0,expense=0,loanSpeed=0,loanAccrued=0,loanCount=0,contractCount=0,legacyCount=0,overdraftCount=0,nextPayments=0,remainingTotal=0,weightedRates=0;
+    const periods={deposit:[],saving:[],dc:[],irp:[],contract:[],overdraft:[],legacy:[]};
     // Use existing deposit/saving/DC contractual models; today's amount is accrued difference, not extrapolated speed.
     for(const [kind,items] of Object.entries({...rpHold,irp:holdings.irp})){
       items.forEach((h,i)=>{
         const m=rpMetrics(h,now),prefix=`rp3-${kind}-${i}-`;
         if(!m){invalid++;if(kind==='irp'){set(prefix+'status','입력 확인 필요');set(prefix+'total','—');set(prefix+'speed','—');}return;}
         const before=rpMetrics(h,m0),today=Math.max(0,m.earned-(before?.earned||0));
+        periods[kind].push(RP3.assetTimeline(m,today));
         total+=m.total;income+=today;velocity+=m.velocity;valid++;if(h.demo)demos++;
         if(kind==='irp'){irpTotal+=m.total;irpEarned+=m.earned;irpSpeed+=m.velocity;set(prefix+'status',m.status);set(prefix+'total','예상액 '+money(m.total,4));set(prefix+'speed',money(m.velocity,5,true)+' / 초');}
       });
@@ -368,16 +395,31 @@ if(typeof document!=='undefined')(()=>{
       if(h.mode==='contract')updateContract(h,i,m);
       if(h.mode==='overdraft')updateOverdraft(h,i,m);
       if(!m){invalid++;if(h.mode!=='contract'&&h.mode!=='overdraft'){set(prefix+'status','잔액·금리·기준일 확인 필요');set(prefix+'total','—');set(prefix+'speed','—');}return;}
+      periods[m.contract?'contract':m.overdraft?'overdraft':'legacy'].push(RP3.loanTimeline(m,now));
       loanCount++;debt+=m.balance;expense+=m.today;loanSpeed+=m.speed;loanAccrued+=m.accrued;weightedRates+=m.balance*Number(h.rate);
       if(m.contract){contractCount++;nextPayments+=m.next?.payment||0;remainingTotal+=m.remainingInterest;const b=$3('rp3LoanRows');if(b?.querySelector(`details[data-schedule="${i}"]`)?.open)renderSchedule(i,m);}
       else if(m.overdraft){overdraftCount++;}
       else{legacyCount++;set(prefix+'status','단리 추정 · 현재 잔액 고정');set(prefix+'total','누적 비용 '+cost(m.accrued));set(prefix+'speed',cost(m.speed,5)+' / 초');}
     });
+    const assets=RP3.interestSummary([...periods.deposit,...periods.saving,...periods.dc,...periods.irp]);
+    const costs=RP3.interestSummary([...periods.contract,...periods.overdraft,...periods.legacy]);
+    const timeline=RP3.netTimeline(assets,costs);
+    sign('rp40NetAccrued',timeline.accrued);set('rp40IncomeAccrued',money(assets.accrued,4,true));set('rp40CostAccrued',cost(costs.accrued));
+    const columns=['today','accrued','future','lifetime'];
+    const show=(id,value,dir=1)=>{
+      const el=$3(id);if(value===null||!Number.isFinite(value)){set(id,'—');if(el){el.classList.toggle('rp40-positive',false);el.classList.toggle('rp40-negative',false);}return;}
+      const n=value*dir;set(id,money(n,2,true));if(el){el.classList.toggle('rp40-positive',n>0);el.classList.toggle('rp40-negative',n<0);}
+    };
+    const writeRow=(key,data,dir=1)=>{for(const col of columns)show('rp40-'+key+'-'+col,data[col],dir);if('count' in data)set('rp40-'+key+'-coverage',`예측 ${data.known}/${data.count}개`);};
+    writeRow('income',assets);writeRow('cost',costs,-1);writeRow('net',timeline);
+    for(const [key,items] of Object.entries(periods))writeRow(key,RP3.interestSummary(items),['contract','overdraft','legacy'].includes(key)?-1:1);
+    set('rp40Coverage',`만기/상환표 기반 예측 · 자산 ${assets.known}/${assets.count}개 · 대출 ${costs.known}/${costs.count}개${invalid?' · 입력 미완료 '+invalid+'개 제외':''}`);
+    set('rp40ForecastNote',timeline.complete?'각 상품의 개별 만기까지 계산한 합계입니다. 동일 기간의 수익률이 아닙니다.':'예상 이자는 기간을 확인할 수 있는 상품만 합산했습니다. 일부 대출 또는 자산의 만기를 알 수 없어 예상 순이자는 표시하지 않습니다.');
     const net=income-expense, speed=velocity-loanSpeed;
     sign('rp3NetToday',net);sign('rp3NetSecond',speed,5,' / 초');sign('rp3NetDay',speed*RP3.day,2,' / 일');sign('rp3NetYear',speed*RP3.year,0);
     set('rp3NetWorth',money(total-debt));set('rp3NetWorthDesc','예상 금융자산 '+money(total)+' − 대출 '+money(debt));
-    set('rp3IncomeToday',money(income,4,true));set('rp3IncomeSpeed',money(velocity,5,true)+' / 초');set('rp3IncomePrincipal','현재 예상 금융자산 '+money(total));
-    set('rp3CostToday',cost(expense));set('rp3CostSpeed',cost(loanSpeed,5)+' / 초');set('rp3DebtPrincipal','현재 대출잔액 '+money(debt));
+    set('rp3IncomeToday','오늘 '+money(income,4,true));set('rp3IncomeSpeed',money(velocity,5,true)+' / 초');set('rp3IncomePrincipal','현재 예상 금융자산 '+money(total));
+    set('rp3CostToday','오늘 '+cost(expense));set('rp3CostSpeed',cost(loanSpeed,5)+' / 초');set('rp3DebtPrincipal','현재 대출잔액 '+money(debt));
     const sum=velocity+loanSpeed,share=sum?velocity/sum*100:0,out=sum?100-share:0;
     $3('rp3InBar').style.width=share+'%';$3('rp3OutBar').style.width=out+'%';set('rp3InShare',f(share,1)+'%');set('rp3OutShare',f(out,1)+'%');
     set('rp3LoanBalance',money(debt));set('rp3LoanAccrued',cost(loanAccrued));set('rp3LoanDay',cost(loanSpeed*RP3.day,2));
