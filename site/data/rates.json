@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-06T02:56:47+09:00",
+  "updated_at": "2026-12-06T12:14:02+09:00",
   "sources": {
     "fss-bank-deposit": {
       "name": "은행 예금",
@@ -3453,8 +3453,8 @@
       ],
       "status": "ok",
       "message": "164개 금리 옵션 수집",
-      "last_success": "2026-12-06T02:56:47+09:00",
-      "attempt_at": "2026-12-06T02:56:47+09:00"
+      "last_success": "2026-12-06T12:14:02+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00"
     },
     "fss-bank-saving": {
       "name": "은행 적금",
@@ -7285,8 +7285,8 @@
       ],
       "status": "ok",
       "message": "182개 금리 옵션 수집",
-      "last_success": "2026-12-06T02:56:47+09:00",
-      "attempt_at": "2026-12-06T02:56:47+09:00"
+      "last_success": "2026-12-06T12:14:02+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00"
     },
     "fss-savings-deposit": {
       "name": "저축은행 예금",
@@ -62903,8 +62903,8 @@
       ],
       "status": "ok",
       "message": "2648개 금리 옵션 수집",
-      "last_success": "2026-12-06T02:56:47+09:00",
-      "attempt_at": "2026-12-06T02:56:47+09:00"
+      "last_success": "2026-12-06T12:14:02+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00"
     },
     "fss-savings-saving": {
       "name": "저축은행 적금",
@@ -91431,8 +91431,8 @@
       ],
       "status": "ok",
       "message": "1358개 금리 옵션 수집",
-      "last_success": "2026-12-06T02:56:47+09:00",
-      "attempt_at": "2026-12-06T02:56:47+09:00"
+      "last_success": "2026-12-06T12:14:02+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00"
     },
     "woori": {
       "name": "우리은행 DC",
@@ -96704,8 +96704,8 @@
       ],
       "status": "ok",
       "message": "277개 금리 옵션 수집 · 현재 적용기간 내 277개",
-      "last_success": "2026-12-06T02:56:47+09:00",
-      "attempt_at": "2026-12-06T02:56:47+09:00"
+      "last_success": "2026-12-06T12:14:02+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00"
     },
     "mirae": {
       "name": "미래에셋증권 DC",
@@ -105418,10 +105418,10 @@
           "retained_previous": true
         }
       ],
-      "status": "error",
-      "message": "조회/해석 실패 (PensionError) · 미래에셋 공식 목록 확인 실패 · PensionError · 저장된 최근 공시 유지",
-      "last_success": "2026-12-04T20:03:12+09:00",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "status": "ok",
+      "message": "446개 금리 옵션 · 최근 확인 공시월 2026-12 · 명시된 고정 만기만 수집 · 현재 적용기간 내 214개",
+      "last_success": "2026-12-06T12:14:02+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "latest_notice": "2026-12",
       "latest_file": "https://securities.miraeasset.com/bbs/board/message/file.do?attachmentId=2148907"
     },
@@ -105595,7 +105595,7 @@
       "status": "snapshot",
       "message": "조회/해석 실패 (SourceError) · 외부 원본: MG 제공 원본에 개별 금고 금리 파일 없음 · 외부 데이터 원본 확인 필요 · 파일 0개 · 구조 오류 0개 · 기준일 없음 · 날짜미확인 0표 · 31일 경과 0표(보존) · 미래 기준일 0표 · 기준일 확인 0표 / 공식 지도: MG 지역목록/상세/POST 실패 · 공식 지도 진입: HTTP 400 / 부산 부산진구 목록: HTTP 400 / 서울 중구 목록: HTTP 400 / 서울 은평구 목록: HTTP 400 / 대구 북구 목록: HTTP 400 · 저장된 최근 공시 유지 · 공식 공시 수동 발췌 유지(자동수집 미성공)",
       "last_success": null,
-      "attempt_at": "2026-12-06T02:56:47+09:00"
+      "attempt_at": "2026-12-06T12:14:02+09:00"
     },
     "cu-deposit": {
       "rows": [
@@ -260712,10 +260712,10 @@
           "amount_basis": 10000000
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "신협 예금",
       "url": "https://www.cu.co.kr/cu/ad/inrstCmpr/findInrst15CmprList.do?mi=201001",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "ok",
       "message": "12개월 · 1천만원 조회 기준 · 공시 6463행 중 유효 6463개 · 제외 0행 · 중복 제거"
     },
@@ -396082,10 +396082,10 @@
           "amount_basis": 10000000
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "신협 적금",
       "url": "https://www.cu.co.kr/cu/ad/inrstCmpr/findInrst17CmprList.do?mi=201002",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "ok",
       "message": "12개월 · 1천만원 조회 기준 · 공시 5640행 중 유효 5640개 · 제외 0행 · 중복 제거"
     },
@@ -402232,7 +402232,7 @@
       "last_success": "2026-12-04T20:03:12+09:00",
       "name": "한국투자증권 DC",
       "url": "https://pension.koreainvestment.com/pension/nwEtcinfo/BizNotice.jsp?cmd=A_NW_32950",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "error",
       "message": "조회/해석 실패 (PensionError) · 공개 DC 금리표 미확인 · URLError, HTTPError 403, Error, DC 금리/적용기간 확인 실패 · 저장된 최근 공시 유지"
     },
@@ -409015,10 +409015,10 @@
           "disclosure_row_count": 1
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "삼성증권 DC",
       "url": "https://www.fss.or.kr/fss/lifeplan/rtrmGoods/list.do?menuNo=200970",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "ok",
       "message": "금감원 공식 엑셀 자동 다운로드 · 2026-11 공시 · 308개 비교 옵션 · 실제 적용기간/가입조건 확인 필요"
     },
@@ -409385,10 +409385,10 @@
           "amount_basis": null
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "농·축협 (등록 조합)",
       "url": "https://wmall.nonghyup.com/servlet/SFDPW0160R.view",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "partial",
       "message": "등록 4개 조합 중 1개 조회 · 전국 전체 아님 · 구미농협 · 실패: 부평농협: HTTPError / 언양농협: HTTPError / 예천축산농협: HTTPError"
     },
@@ -409397,7 +409397,7 @@
       "last_success": null,
       "name": "수협 회원조합",
       "url": "https://admin.suhyup-bank.com/ib20/mnu/PBM01291",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "error",
       "message": "조회/해석 실패 (URLError) · 공개자료 접속/형식 확인 필요 · 저장된 최근 공시 유지"
     },
@@ -409406,7 +409406,7 @@
       "last_success": null,
       "name": "산림조합",
       "url": "https://member.nfcf.or.kr/forest/user.tdf?a=common.HtmlApp&c=6001&page=%2Fkor%2Fintro%2FFinance02.html",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "pending",
       "message": "공식 조합 안내 확인 · 개별 금리/기준일 자동 수집 경로 미확인"
     },
@@ -411813,10 +411813,10 @@
           "amount_basis": null
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "우체국 예·적금",
       "url": "https://epostbank.go.kr/CCUIII0000.do",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "partial",
       "message": "예금·적금 · 공식 공개 기본금리/조회일 확인 · 일부 상품/판매채널 미포함"
     },
@@ -453491,10 +453491,10 @@
           "disclosure_row_count": 1
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "금감원 DC (추가 증권사 10개)",
       "url": "https://www.fss.or.kr/fss/lifeplan/rtrmGoods/list.do?menuNo=200970",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "ok",
       "message": "금감원 공식 엑셀 자동 다운로드 · 2026-11 공시 · 1894개 비교 옵션 · 실제 적용기간/가입조건 확인 필요"
     },
@@ -472647,10 +472647,10 @@
           "disclosure_row_count": 1
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "금감원 IRP",
       "url": "https://www.fss.or.kr/fss/lifeplan/rtrmGoods/list.do?menuNo=200970",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "ok",
       "message": "금감원 공식 엑셀 자동 다운로드 · 2026-11 공시 · 764개 비교 옵션 · 실제 적용기간/가입조건 확인 필요"
     },
@@ -504389,10 +504389,10 @@
           "disclosure_row_count": 1
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "금감원 DB",
       "url": "https://www.fss.or.kr/fss/lifeplan/rtrmGoods/list.do?menuNo=200970",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "ok",
       "message": "금감원 공식 엑셀 자동 다운로드 · 2026-11 공시 · 1243개 비교 옵션 · 실제 적용기간/가입조건 확인 필요"
     },
@@ -1148509,10 +1148509,10 @@
           "id": "931a2b6aaf6b2930f4913371"
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "연금저축",
       "url": "https://www.fss.or.kr/fss/main/contents.do?menuNo=201042",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "ok",
       "message": "통합연금포털 공식 API · 6/6개 자료/권역 수집 · 24716개 공시 옵션"
     },
@@ -1154987,10 +1154987,10 @@
           "id": "dbc31317117a4f86e93255e4"
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "주택담보대출",
       "url": "https://finlife.fss.or.kr/",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "ok",
       "message": "금융상품한눈에 API · 3/3개 등록 권역 조회 · 308개 비교 옵션"
     },
@@ -1157244,10 +1157244,10 @@
           "id": "3144961a4452626d8e297512"
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "전세자금대출",
       "url": "https://finlife.fss.or.kr/",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "ok",
       "message": "금융상품한눈에 API · 3/3개 등록 권역 조회 · 107개 비교 옵션"
     },
@@ -1159306,10 +1159306,10 @@
           "id": "74ad1fe1c3b33de61d7c8821"
         }
       ],
-      "last_success": "2026-12-06T02:56:47+09:00",
+      "last_success": "2026-12-06T12:14:02+09:00",
       "name": "개인신용대출",
       "url": "https://finlife.fss.or.kr/",
-      "attempt_at": "2026-12-06T02:56:47+09:00",
+      "attempt_at": "2026-12-06T12:14:02+09:00",
       "status": "partial",
       "message": "금융상품한눈에 API · 4/5개 등록 권역 조회 · 108개 비교 옵션 · 금융투자: 공시 조회 결과 없음 · 기존 공시 유지"
     }
